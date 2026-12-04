@@ -177,6 +177,12 @@ enum Mode {
         /// Seconds to listen for answers.
         #[arg(long, value_name = "SECONDS", default_value_t = 3)]
         time: u64,
+        /// Search again and again: a line a change.
+        #[arg(long, conflicts_with = "report")]
+        watch: bool,
+        /// Also sweep the subnet for Sonos that didn't answer.
+        #[arg(long)]
+        sweep: bool,
     },
     /// Wake a machine by its MAC with a Wake-on-LAN magic packet.
     Wake {
@@ -380,11 +386,20 @@ fn main() -> anyhow::Result<()> {
             ui::dhcp::print(&survey, args.plain);
             Ok(())
         }
-        Mode::Sonos { time } => {
+        Mode::Sonos { time, watch, sweep } => {
             if !(1..=30).contains(&time) {
                 bail!("--time is 1 to 30 seconds");
             }
-            let survey = sonos::survey(Duration::from_secs(time))?;
+            let listen = Duration::from_secs(time);
+            let net = match sweep {
+                true => Some(scan::subnet::choose(None)?.net),
+                false => None,
+            };
+            let sweep = net.map(|net| (&runtime, net));
+            if watch {
+                return ui::sonos::watch(listen, sweep, args.plain);
+            }
+            let survey = sonos::survey(listen, sweep)?;
             if let Some(path) = &args.report {
                 return report::sonos::write(path, &survey);
             }
@@ -528,8 +543,14 @@ mod tests {
         ));
         assert!(matches!(
             Args::try_parse_from([brand::BIN, "sonos", "--plain"]).map(|args| args.mode),
-            Ok(Mode::Sonos { time: 3 })
+            Ok(Mode::Sonos {
+                time: 3,
+                watch: false,
+                sweep: false
+            })
         ));
+        let watch = ["sonos", "--watch", "--report", "a.pdf"];
+        assert!(Args::try_parse_from([brand::BIN].into_iter().chain(watch)).is_err());
         assert!(matches!(
             Args::try_parse_from([brand::BIN, "update"]).map(|args| args.mode),
             Ok(Mode::Update)

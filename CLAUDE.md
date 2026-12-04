@@ -17,7 +17,8 @@ registered it. `lanspeed` measures the throughput between two machines on the LA
 network, broadcast, usable range and masks. `wanip` prints the network's public address,
 IPv4 and IPv6, with its provider and place. `dhcp` finds every DHCP server on the network by
 broadcasting a discover and listening for offers, so a second (rogue) one shows. `sonos` finds
-the Sonos speakers and how they are grouped and bonded. `wake` sends a
+the Sonos speakers, how they are grouped, bonded and connected, what each group is playing, and
+what looks wrong with them. `wake` sends a
 Wake-on-LAN packet to a MAC. `update` replaces the binary with the latest GitHub release. Linux
 (the owner's Omarchy/Hyprland machines) comes first, and it also builds and runs on macOS and
 Windows: a change for one OS must leave the others working, Linux above all.
@@ -151,6 +152,7 @@ cargo run -- calc 192.168.1.0 255.255.252.0                 # the subnet worked 
 cargo run -- wanip                                          # the public IPv4 and IPv6 addresses, printed
 sudo target/debug/floodlight dhcp --time 10                 # every DHCP server answering, printed (Linux needs root)
 cargo run -- sonos --report out.pdf                         # the Sonos speakers, their groups and bonds, as a PDF
+cargo run -- sonos --sweep --watch                          # also sweep for silent ones, then a line a change
 cargo run -- wake aa:bb:cc:dd:ee:ff --broadcast 192.168.1.255    # the magic packet, one line, exit
 cargo run -- update                                         # the latest release over this binary (here target/debug's)
 cargo run -- sweep --report out.pdf    # one sweep written as a PDF report, then exit (wireless too)
@@ -324,17 +326,36 @@ against stand-in servers in the sandbox only, so far.
 239.255.255.250:1900 (every Sonos, S1 and S2, still answered it in late 2026) and an mDNS PTR
 question for `_sonos._tcp.local` (what newer firmware and Sonos' own app use), again halfway
 through `--time` (3 s). An SSDP answer counts only with `ZonePlayer:1` and a `RINCON_` id; an mDNS
-one only naming `_sonos`. The first speaker to answer ZoneGroupTopology's `GetZoneGroupState`
-(SOAP on port 1400, the groups as escaped XML) gives every speaker in the household, its room,
-group (named `Kitchen + 1` as the app does) and part: coordinator, member, or from the channel
-maps a stereo pair's `left`/`right` and a home theatre's `sub` and surrounds (`Satellite`s). Each
-address's `/xml/device_description.xml` gives the model, serial and the version the app shows.
-Rows are a member each, so an Amp Multi's zones (one address, a `RINCON_` id each) are rows of
-their own; an Arc's headphone zone answers SSDP from port 1500 on the same address and is not a
-speaker. Sonos' newer local API (HTTPS on 1443, `/api/v1/players/local/info`) needs an API key and
-isn't used. Printed like `dhcp` (`ui/sonos.rs`, a block a group); nothing found prints a hint that
+one only naming `_sonos`. A speaker answering ZoneGroupTopology's `GetZoneGroupState` (SOAP on
+port 1400, the groups as escaped XML; `sonos/topology.rs`) gives every speaker in its household,
+its room, group (named `Kitchen + 1` as the app does) and part: coordinator, member, or from the
+channel maps a stereo pair's `left`/`right` and a home theatre's `sub` and surrounds
+(`Satellite`s). Any heard speaker that list missed is asked too, since it belongs to another
+household (an S1 one beside S2 ones, say). Each member's radio attributes give its connection:
+`EthLink="1"` wired, `WirelessMode="1"` the home WiFi on `ChannelFreq` (MHz, shown as band and
+channel), `WirelessMode="0"` without a cable SonosNet; older firmware sends no `EthLink`, so that
+case says `wired or sonosnet`. Sonos documents none of these; the meanings come from what speakers
+have been seen to send. `SWGen` is 1 for S1, 2 for S2. Signal strength is not shown: nothing
+documented gives it on S2, and the speakers' own diagnostic pages (`/support/review`) were cut
+back from firmware 8.0. Each address's `/xml/device_description.xml` gives the model, serial and
+the version the app shows; one that doesn't load marks the speaker as not answering. Each group's
+coordinator is asked what it plays (`sonos/playing.rs`: AVTransport's GetTransportInfo,
+GetPositionInfo and GetMediaInfo, GroupRenderingControl's GetGroupVolume and GetGroupMute; never
+a member, which answers `PLAYING` whatever its group does, and never anything that changes
+playback): the TV and line-in by the track's address (`x-sonos-htastream:`, `x-rincon-stream:`),
+else the stream's own words, title and artist, or the station. `sonos/health.rs` turns the survey
+into problems, most likely cause of a complaint first: not answering on 1400, a Sonos MAC the
+sweep found that never answered discovery (`--sweep` sweeps this machine's subnet meanwhile),
+more than one household, S1 and S2 mixed, software that differs within a generation, a speaker
+behind a WiFi extender. `--watch` searches again 2 s after each search and prints a line a change
+(`sonos/watch.rs`: gone, new, moved address, stopped or started answering, connection, group),
+matched by `RINCON_` id. Rows are a member each, so an Amp Multi's zones (one address, a `RINCON_`
+id each) are rows of their own; an Arc's headphone zone answers SSDP from port 1500 on the same
+address and is not a speaker. Sonos' newer local API (HTTPS on 1443, `/api/v1/players/local/info`)
+needs an API key and isn't used. Printed like `dhcp` (`ui/sonos.rs`, a block a group); the report
+has a table a group and an inventory of models and serials. Nothing found prints a hint that
 multicast doesn't cross VLANs or guest WiFi. The XML is read by hand, no crate. Checked against
-sample XML only, so far: no speaker on the sandbox's network.
+sample XML and a stand-in speaker in the sandbox only, so far: no real speaker.
 
 `wake MAC...`: reads every MAC first (through `normalize_mac`, so any format the sweep reads),
 then broadcasts each its magic packet (six `0xff` bytes, the MAC sixteen times) over UDP to
@@ -360,7 +381,7 @@ and only ever talks to the screen through `Event`s.
 ### Folder layout
 
 The code is split by *what it knows about*. The rule that keeps it organised: **`scan/`, `wifi/`,
-`speedtest/`, `ping/`, `dns/`, `lanspeed/` and `os/` never import ratatui**, so all the logic runs in tests, and `ui/` holds only drawing and
+`speedtest/`, `ping/`, `dns/`, `lanspeed/`, `sonos/` and `os/` never import ratatui**, so all the logic runs in tests, and `ui/` holds only drawing and
 key wiring.
 
 ```
@@ -415,7 +436,12 @@ src/
   wanip.rs               the public addresses: Cloudflare's trace or ipify for each family, /meta
                          for the provider, no UI
   dhcp.rs                the DHCP servers: the discover broadcast, reading the offers, no UI
-  sonos.rs               the Sonos speakers: the SSDP and mDNS search, the groups, the descriptions, no UI
+  sonos/                 the Sonos speakers, no UI
+    mod.rs               the SSDP and mDNS search, the descriptions, the survey, the sweep cross-check
+    topology.rs          the groups, bonds and connections from GetZoneGroupState; the XML readers
+    playing.rs           what a group plays and its volume, from its coordinator
+    health.rs            what looks wrong, in words
+    watch.rs             what changed between two searches
   wake.rs                Wake-on-LAN: the magic packet and the broadcast that sends it, no UI
   update.rs              the latest release for this system, written over the running binary, no UI
   os/                    the OS outside the network
@@ -432,7 +458,7 @@ src/
                          latency charts by hop
     dns.rs               the lookup's report: the answer, the records under authoritative or not, the whois
     dhcp.rs              the DHCP report: how many servers answered, a section a server
-    sonos.rs             the Sonos report: how many speakers in how many groups, a table a group
+    sonos.rs             the Sonos report: what looks wrong, a table a group, an inventory
     lanspeed.rs          the LAN speed report: the throughput each way, a chart a direction, a row a run
   ui/                    everything on screen
     theme.rs             colour roles as ratatui styles, in the terminal's own colours (the
@@ -445,7 +471,8 @@ src/
     dns.rs               the lookup printed to the terminal: a `#` line a lookup, a row a record, the whois
     calc.rs              the subnet printed to the terminal: a row a value
     dhcp.rs              the DHCP servers printed to the terminal: the verdict, a block of rows a server
-    sonos.rs             the Sonos speakers printed to the terminal: the verdict, a block of rows a group
+    sonos.rs             the Sonos speakers printed to the terminal: the verdict, the problems, a block
+                         of rows a group, and --watch's line a change
     wanip.rs             the public addresses printed to the terminal: a row a value
     lanspeed.rs          the LAN speed screens: the client's (a row an interval, a total a direction, a
                          graph a direction) and the server's (a row a test served, a graph each way)
