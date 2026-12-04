@@ -10,6 +10,7 @@ mod os;
 mod ping;
 mod report;
 mod scan;
+mod sonos;
 mod speedtest;
 mod ui;
 mod update;
@@ -169,6 +170,12 @@ enum Mode {
     Dhcp {
         /// Seconds to listen for offers.
         #[arg(long, value_name = "SECONDS", default_value_t = 5)]
+        time: u64,
+    },
+    /// Find the Sonos speakers here, how they're grouped and bonded.
+    Sonos {
+        /// Seconds to listen for answers.
+        #[arg(long, value_name = "SECONDS", default_value_t = 3)]
         time: u64,
     },
     /// Wake a machine by its MAC with a Wake-on-LAN magic packet.
@@ -373,6 +380,17 @@ fn main() -> anyhow::Result<()> {
             ui::dhcp::print(&survey, args.plain);
             Ok(())
         }
+        Mode::Sonos { time } => {
+            if !(1..=30).contains(&time) {
+                bail!("--time is 1 to 30 seconds");
+            }
+            let survey = sonos::survey(Duration::from_secs(time))?;
+            if let Some(path) = &args.report {
+                return report::sonos::write(path, &survey);
+            }
+            ui::sonos::print(&survey, args.plain);
+            Ok(())
+        }
         Mode::Wake {
             macs,
             broadcast,
@@ -507,6 +525,10 @@ mod tests {
         assert!(matches!(
             Args::try_parse_from([brand::BIN, "dhcp", "--time", "3"]).map(|args| args.mode),
             Ok(Mode::Dhcp { time: 3 })
+        ));
+        assert!(matches!(
+            Args::try_parse_from([brand::BIN, "sonos", "--plain"]).map(|args| args.mode),
+            Ok(Mode::Sonos { time: 3 })
         ));
         assert!(matches!(
             Args::try_parse_from([brand::BIN, "update"]).map(|args| args.mode),

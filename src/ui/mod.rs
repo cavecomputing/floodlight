@@ -1,6 +1,6 @@
 //! Everything on screen: the sweep's search screen (ratatui), the wireless screen, the speed
 //! test's, the ping, trace and LAN speed test's screens, the plain tables, and the lines `dns`,
-//! `dhcp`, `calc` and `wanip` print and leave in the terminal.
+//! `dhcp`, `sonos`, `calc` and `wanip` print and leave in the terminal.
 
 pub mod app;
 pub mod calc;
@@ -10,6 +10,7 @@ pub mod graph;
 pub mod lanspeed;
 pub mod ping;
 pub mod plain;
+pub mod sonos;
 pub mod speedtest;
 pub mod status_bar;
 pub mod theme;

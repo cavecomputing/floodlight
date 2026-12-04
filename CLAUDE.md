@@ -16,7 +16,8 @@ registered it. `lanspeed` measures the throughput between two machines on the LA
 `--serve` on one, `--connect` from the other, over TCP or UDP. `calc` works out a subnet's
 network, broadcast, usable range and masks. `wanip` prints the network's public address,
 IPv4 and IPv6, with its provider and place. `dhcp` finds every DHCP server on the network by
-broadcasting a discover and listening for offers, so a second (rogue) one shows. `wake` sends a
+broadcasting a discover and listening for offers, so a second (rogue) one shows. `sonos` finds
+the Sonos speakers and how they are grouped and bonded. `wake` sends a
 Wake-on-LAN packet to a MAC. `update` replaces the binary with the latest GitHub release. Linux
 (the owner's Omarchy/Hyprland machines) comes first, and it also builds and runs on macOS and
 Windows: a change for one OS must leave the others working, Linux above all.
@@ -149,6 +150,7 @@ cargo run -- lanspeed --connect 192.168.1.20 --udp --bitrate 500 --streams 4 --t
 cargo run -- calc 192.168.1.0 255.255.252.0                 # the subnet worked out, printed (IPv6 too)
 cargo run -- wanip                                          # the public IPv4 and IPv6 addresses, printed
 sudo target/debug/floodlight dhcp --time 10                 # every DHCP server answering, printed (Linux needs root)
+cargo run -- sonos --report out.pdf                         # the Sonos speakers, their groups and bonds, as a PDF
 cargo run -- wake aa:bb:cc:dd:ee:ff --broadcast 192.168.1.255    # the magic packet, one line, exit
 cargo run -- update                                         # the latest release over this binary (here target/debug's)
 cargo run -- sweep --report out.pdf    # one sweep written as a PDF report, then exit (wireless too)
@@ -318,6 +320,22 @@ warning colour; `--report` writes a section a server. Port 68 is under 1024, so 
 or `cap_net_bind_service` (the error says how); Windows and macOS (since 10.14) don't. Checked
 against stand-in servers in the sandbox only, so far.
 
+`sonos`: one UDP socket asks twice at once, an SSDP M-SEARCH for `ZonePlayer:1` to
+239.255.255.250:1900 (every Sonos, S1 and S2, still answered it in late 2026) and an mDNS PTR
+question for `_sonos._tcp.local` (what newer firmware and Sonos' own app use), again halfway
+through `--time` (3 s). An SSDP answer counts only with `ZonePlayer:1` and a `RINCON_` id; an mDNS
+one only naming `_sonos`. The first speaker to answer ZoneGroupTopology's `GetZoneGroupState`
+(SOAP on port 1400, the groups as escaped XML) gives every speaker in the household, its room,
+group (named `Kitchen + 1` as the app does) and part: coordinator, member, or from the channel
+maps a stereo pair's `left`/`right` and a home theatre's `sub` and surrounds (`Satellite`s). Each
+address's `/xml/device_description.xml` gives the model, serial and the version the app shows.
+Rows are a member each, so an Amp Multi's zones (one address, a `RINCON_` id each) are rows of
+their own; an Arc's headphone zone answers SSDP from port 1500 on the same address and is not a
+speaker. Sonos' newer local API (HTTPS on 1443, `/api/v1/players/local/info`) needs an API key and
+isn't used. Printed like `dhcp` (`ui/sonos.rs`, a block a group); nothing found prints a hint that
+multicast doesn't cross VLANs or guest WiFi. The XML is read by hand, no crate. Checked against
+sample XML only, so far: no speaker on the sandbox's network.
+
 `wake MAC...`: reads every MAC first (through `normalize_mac`, so any format the sweep reads),
 then broadcasts each its magic packet (six `0xff` bytes, the MAC sixteen times) over UDP to
 `--broadcast` (255.255.255.255 unless told) on `--port` (9), prints a line a MAC and exits.
@@ -397,6 +415,7 @@ src/
   wanip.rs               the public addresses: Cloudflare's trace or ipify for each family, /meta
                          for the provider, no UI
   dhcp.rs                the DHCP servers: the discover broadcast, reading the offers, no UI
+  sonos.rs               the Sonos speakers: the SSDP and mDNS search, the groups, the descriptions, no UI
   wake.rs                Wake-on-LAN: the magic packet and the broadcast that sends it, no UI
   update.rs              the latest release for this system, written over the running binary, no UI
   os/                    the OS outside the network
@@ -413,6 +432,7 @@ src/
                          latency charts by hop
     dns.rs               the lookup's report: the answer, the records under authoritative or not, the whois
     dhcp.rs              the DHCP report: how many servers answered, a section a server
+    sonos.rs             the Sonos report: how many speakers in how many groups, a table a group
     lanspeed.rs          the LAN speed report: the throughput each way, a chart a direction, a row a run
   ui/                    everything on screen
     theme.rs             colour roles as ratatui styles, in the terminal's own colours (the
@@ -425,6 +445,7 @@ src/
     dns.rs               the lookup printed to the terminal: a `#` line a lookup, a row a record, the whois
     calc.rs              the subnet printed to the terminal: a row a value
     dhcp.rs              the DHCP servers printed to the terminal: the verdict, a block of rows a server
+    sonos.rs             the Sonos speakers printed to the terminal: the verdict, a block of rows a group
     wanip.rs             the public addresses printed to the terminal: a row a value
     lanspeed.rs          the LAN speed screens: the client's (a row an interval, a total a direction, a
                          graph a direction) and the server's (a row a test served, a graph each way)
