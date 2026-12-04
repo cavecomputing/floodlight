@@ -11,8 +11,6 @@ anyhow = "1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 # The command line: the flags, their rules (which go together) and the help.
 clap = { version = "4", features = ["derive"] }
-# The data folder on each OS, where the macOS WiFi helper app is written.
-directories = "6"
 # Reverse DNS (the OS's getnameinfo) for the name column.
 dns-lookup = "4"
 # DNS messages for the dns mode: building the question and reading every record type in the answer.
@@ -27,16 +25,19 @@ ratatui = "0.30"
 regex = "1"
 # Runs the sweep: 128 pings at once, each a child process, and the name lookups beside them.
 tokio = { version = "1", features = ["rt-multi-thread", "process", "net", "sync", "time", "macros"] }
-# The speed test's HTTPS to Cloudflare, with its own TLS (rustls), so it needs nothing installed.
-# No gzip: a compressed download would measure the wrong number of bytes. Cookies: hand back
-# what Cloudflare sets, as a browser and other speed test clients do; uploads were refused without.
+# HTTPS for speedtest, wanip, sonos and update, with its own TLS (rustls), so it needs nothing
+# installed. No gzip: a compressed download would measure the wrong number of bytes. Cookies: hand
+# back what Cloudflare sets, as a browser and other speed test clients do; uploads were refused without.
 ureq = { version = "3", default-features = false, features = ["rustls", "cookies"] }
 
-# The ICMP datagram socket `ping` sends through, which needs no root and std can't open (Linux
-# and macOS), and the receive buffer `lanspeed` widens on its UDP sockets, which std can't set
-# either: the OS's default drops datagrams at a few hundred Mbps. Already built for tokio, so it
-# costs nothing.
+# The ICMP datagram socket `ping` sends through (Linux and macOS), the receive buffer `lanspeed`
+# widens on its UDP sockets, and the shared port-68 socket `dhcp` binds. Already built for tokio,
+# so it costs nothing.
 socket2 = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The macOS data folder where the WiFi helper app bundle is written.
+directories = "6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Linux's error queue, where `trace` hears the router a hop's echo ran out at, which neither std
@@ -44,13 +45,12 @@ socket2 = "0.6"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-# Windows' own wifi service (wlanapi): ask it to scan and read what it heard, which netsh can't.
-# Its ping call and route table (iphlpapi) for --ping: no Administrator needed, unlike a socket.
+# Windows' own wifi service (wlanapi) for wireless, its ping call and route table (iphlpapi) for
+# ping/trace, and GetNetworkParams for dns: no Administrator needed, unlike a raw socket.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_WiFi",
-    "Win32_Networking_WinSock",
 ] }
 
 [profile.release]

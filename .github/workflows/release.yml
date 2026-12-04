@@ -8,8 +8,7 @@ name: release
 on:
   push:
     tags:
-      - "v[0-9]+.[0-9]+.[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+-*"
+      - "v[0-9]*.[0-9]*.[0-9]*"
   workflow_call:
     inputs:
       tag:
@@ -17,7 +16,7 @@ on:
         type: string
 
 permissions:
-  contents: write # creating the release and uploading the binaries
+  contents: read
 
 env:
   # The files' names ($BIN-$TAG-windows-x86_64.exe, $BIN-$TAG-linux-x86_64.tar.gz) are what
@@ -64,12 +63,16 @@ jobs:
       # its glibc. musl-gcc compiles ring's C (the TLS crypto under ureq).
       - uses: dtolnay/rust-toolchain@stable
         with:
+          components: clippy, rustfmt
           targets: x86_64-unknown-linux-musl
 
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      - name: Test
-        run: cargo test --locked
+      - name: Lint and test
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
 
       - name: Build
         run: |
@@ -85,6 +88,8 @@ jobs:
   release:
     needs: [windows, linux]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # creating the release and uploading the binaries
     steps:
       - uses: actions/checkout@v4
         with:
