@@ -3,9 +3,8 @@
 //! asked, and tells its screen (or the plain printer) what happened through `Event`s, kept in
 //! `Tests` the way the client's `Runs` are. It runs until you quit.
 
-use super::runs::Lines;
 use super::transfer;
-use super::wire::{self, DATAGRAM, Datagram, Direction, Protocol, Report, Test};
+use super::wire::{self, DATAGRAM, Datagram, Direction, Lines, Protocol, Report, Test};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::Read;

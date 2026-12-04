@@ -300,7 +300,7 @@ fn main() -> anyhow::Result<()> {
                 if args.plain {
                     return ui::plain::lanspeed_serve(port);
                 }
-                return ui::lanspeed::serve(port);
+                return ui::lanspeed_serve::serve(port);
             }
             if count == 0 {
                 bail!("--count for lanspeed is how many runs: 1 or more");

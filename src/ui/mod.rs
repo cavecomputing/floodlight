@@ -8,6 +8,7 @@ pub mod dhcp;
 pub mod dns;
 pub mod graph;
 pub mod lanspeed;
+pub mod lanspeed_serve;
 pub mod ping;
 pub mod plain;
 pub mod sonos;

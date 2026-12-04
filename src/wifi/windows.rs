@@ -3,7 +3,8 @@
 //! each survey asks for a scan and reads what the one before found: nothing waits. Only compiled
 //! on Windows; the other OSes list networks through their own tools in survey.rs.
 
-use super::survey::{self, Network, bond_from_ies};
+use super::parse::{self, bond_from_ies};
+use super::survey::Network;
 use std::ptr::{null, null_mut};
 use std::slice;
 use windows_sys::Win32::NetworkManagement::WiFi::{
@@ -101,7 +102,7 @@ unsafe fn network(
     };
     let (width_mhz, centre_mhz) = bond_from_ies(ies, freq_mhz);
     Some(Network {
-        ssid: survey::ssid(&name),
+        ssid: parse::ssid(&name),
         bssid: Some(mac(entry.dot11Bssid)),
         freq_mhz,
         width_mhz: Some(width_mhz),

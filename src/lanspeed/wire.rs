@@ -2,7 +2,9 @@
 //! the lines a receiver reports each interval, and the UDP datagrams. Lines are `word key=value
 //! ...`, so either end can be read by eye with a packet capture.
 
-use std::net::SocketAddr;
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Bumped when a line or datagram changes shape, so an older copy is refused rather than misread.
@@ -302,6 +304,80 @@ impl Datagram<'_> {
 /// server hears every stream on one socket, from a different port each; the client hears one
 /// stream a socket.
 pub type Stream = (usize, SocketAddr);
+
+/// A control connection, read a line at a time. Both ends use it.
+pub struct Lines {
+    reader: BufReader<TcpStream>,
+}
+
+impl Lines {
+    pub fn new(stream: TcpStream) -> Lines {
+        Lines {
+            reader: BufReader::new(stream),
+        }
+    }
+
+    pub fn say(&mut self, line: &str) -> Result<(), String> {
+        self.reader
+            .get_mut()
+            .write_all(format!("{line}\n").as_bytes())
+            .map_err(|e| format!("the other end went away: {e}"))
+    }
+
+    /// The next line, without its newline.
+    pub fn hear(&mut self) -> Result<String, String> {
+        let mut line = String::new();
+        match self.reader.read_line(&mut line) {
+            Ok(0) => Err("the other end hung up".to_string()),
+            Ok(_) => Ok(line.trim_end().to_string()),
+            Err(e) => Err(format!("the other end went quiet: {e}")),
+        }
+    }
+
+    /// Hears the receiver's reports until `done`, handing each interval on and keeping the
+    /// total. Polls with a short timeout so a failed sender can wake and stop it without hanging.
+    pub fn reports(
+        &mut self,
+        abort: &AtomicBool,
+        mut each: impl FnMut(&Report),
+    ) -> Result<Option<Report>, String> {
+        self.reader
+            .get_mut()
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .map_err(|e| e.to_string())?;
+        let mut total = None;
+        loop {
+            if abort.load(Ordering::Relaxed) {
+                return Ok(total);
+            }
+            let mut line = String::new();
+            let line = match self.reader.read_line(&mut line) {
+                Ok(0) => return Err("the other end hung up".to_string()),
+                Ok(_) => line.trim_end().to_string(),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(format!("the other end went quiet: {error}")),
+            };
+            if line == DONE {
+                return Ok(total);
+            }
+            if line.starts_with(REFUSED) {
+                return Err(format!("the server gave up: {line}"));
+            }
+            let (report, is_total) = Report::from_line(&line)?;
+            match is_total {
+                true => total = Some(report),
+                false => each(&report),
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

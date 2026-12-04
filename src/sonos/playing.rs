@@ -5,7 +5,7 @@
 //! coordinator because a member answers GetTransportInfo with `PLAYING` whatever its group does,
 //! and the group volume answers only there.
 
-use super::soap;
+use super::discover::soap;
 use super::topology::element;
 use std::net::Ipv4Addr;
 use ureq::Agent;

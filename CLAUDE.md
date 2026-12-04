@@ -404,8 +404,9 @@ src/
     hosts.rs             a Host row, the Hosts table built from Events, MAC normalising, and how a
                          Query matches a row (address, MAC with or without separators, maker, name)
   wifi/                  the WiFi survey, no UI
-    survey.rs            the networks heard, from nmcli / iw / the macOS helper, a parser each, and
-                         the width and bonded centre read from a beacon's operation elements
+    survey.rs            survey orchestration and the Linux nmcli / iw runner
+    parse.rs             the nmcli and iw parsers, plus beacon IE width and bonded-centre decoding
+    macos.rs             the macOS helper app bundle and its parser
     windows.rs           Windows' wifi service (wlanapi) asked directly: scan, the list heard, the joined one
     helper.swift         the macOS helper app: names need Location, which only an app can be given
     channels.rs          channels as frequencies: bands, the slice a network fills, who shares or
@@ -437,7 +438,8 @@ src/
                          for the provider, no UI
   dhcp.rs                the DHCP servers: the discover broadcast, reading the offers, no UI
   sonos/                 the Sonos speakers, no UI
-    mod.rs               the SSDP and mDNS search, the descriptions, the survey, the sweep cross-check
+    mod.rs               the survey orchestration, Speaker/Survey types, and the sweep cross-check
+    discover.rs          the SSDP and mDNS search, SOAP calls, and device description reader
     topology.rs          the groups, bonds and connections from GetZoneGroupState; the XML readers
     playing.rs           what a group plays and its volume, from its coordinator
     health.rs            what looks wrong, in words
@@ -446,10 +448,11 @@ src/
   update.rs              the latest release for this system, written over the running binary, no UI
   os/                    the OS outside the network
     clipboard.rs         copying through pbcopy / wl-copy / xclip / xsel / clip
-  report/                the PDF reports for --report (colours from ui/theme.rs, nothing on screen)
+  report/                the PDF reports for --report (colours in report/sheet.rs, nothing on screen)
     pdf.rs               the PDF file format: pages, shapes, text in the built-in fonts and their widths
     sheet.rs             the report's page and colours: running header, title and facts,
                          headings, tables, page breaks, footer
+    chart.rs             shared line charts for speedtest, lanspeed, ping and trace reports
     sweep.rs             the sweep's report: the subnet and the table of devices
     wireless.rs          the survey's report: the quietest channels, a channel chart per band, the networks
     speedtest.rs         the speed test's report: the medians, a chart a result, a row a run
@@ -474,8 +477,9 @@ src/
     sonos.rs             the Sonos speakers printed to the terminal: the verdict, the problems, a block
                          of rows a group, and --watch's line a change
     wanip.rs             the public addresses printed to the terminal: a row a value
-    lanspeed.rs          the LAN speed screens: the client's (a row an interval, a total a direction, a
-                         graph a direction) and the server's (a row a test served, a graph each way)
+    lanspeed.rs          the LAN speed client screen: a row an interval, a total a direction, a
+                         graph a direction
+    lanspeed_serve.rs    the LAN speed server screen: a row a test served, a graph each way
     status_bar.rs        the bottom bar: state or notice on the left, key hints on the right
     graph.rs             the graph the speed test, ping and lanspeed screens share: a dot a value on
                          a scale from 0 in steps of 10 (or 20, 50, 100...), numbered along the

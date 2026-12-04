@@ -1,8 +1,6 @@
 //! Every name in one place, so renaming the tool means editing this file. The binary name in
-//! Cargo.toml (`name = "floodlight"`) is the one unavoidable exception; keep it in step with `BIN`.
-
-// The helper's names go unused on Windows, which needs no helper.
-#![cfg_attr(windows, allow(dead_code))]
+//! Cargo.toml (`name = "floodlight"`) and `.github/workflows/release.yml` (`BIN: floodlight`) are
+//! the only exceptions; keep them in step with `BIN`.
 
 /// The command people type.
 pub const BIN: &str = "floodlight";
@@ -11,12 +9,15 @@ pub const BIN: &str = "floodlight";
 pub const REPO: &str = "cavecomputing/floodlight";
 
 /// The folder under the OS's data directory that holds the macOS WiFi helper app.
+#[cfg(target_os = "macos")]
 pub const CONFIG_DIR: &str = "floodlight";
 
 /// The macOS WiFi helper app, as it appears under Location Services in System Settings.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const WIFI_HELPER: &str = "Floodlight WiFi";
 
 /// The helper app's bundle identifier, which macOS keys the Location permission on.
+#[cfg(target_os = "macos")]
 pub const WIFI_HELPER_ID: &str = "cavecomputing.floodlight.wifi";
 
 /// The HTTP User-Agent sent to Cloudflare, GitHub, ipify and Sonos.
