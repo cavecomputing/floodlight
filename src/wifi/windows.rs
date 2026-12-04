@@ -25,7 +25,7 @@ pub fn networks() -> Result<Vec<Network>, String> {
             return Err("the wifi service (WLAN AutoConfig) isn't running".to_string());
         }
         let mut cards: *mut WLAN_INTERFACE_INFO_LIST = null_mut();
-        if WlanEnumInterfaces(handle, null(), &mut cards) == 0 {
+        if WlanEnumInterfaces(handle, null(), &mut cards) == 0 && !cards.is_null() {
             let count = (*cards).dwNumberOfItems as usize;
             for card in slice::from_raw_parts((*cards).InterfaceInfo.as_ptr(), count) {
                 let card = &card.InterfaceGuid;
@@ -42,12 +42,19 @@ pub fn networks() -> Result<Vec<Network>, String> {
                     null(),
                     &mut heard,
                 );
-                if status != 0 {
+                if status != 0 || heard.is_null() {
                     continue;
                 }
+                let base = heard.cast::<u8>();
+                let total = (*heard).dwTotalSize as usize;
                 let count = (*heard).dwNumberOfItems as usize;
-                for entry in slice::from_raw_parts((*heard).wlanBssEntries.as_ptr(), count) {
-                    networks.push(network(entry, joined));
+                let entries = (*heard).wlanBssEntries.as_ptr();
+                for i in 0..count {
+                    let entry_ptr = entries.add(i);
+                    let entry_offset = entry_ptr.cast::<u8>().offset_from(base) as usize;
+                    if let Some(found) = network(&*entry_ptr, base, entry_offset, total, joined) {
+                        networks.push(found);
+                    }
                 }
                 WlanFreeMemory(heard.cast());
             }
@@ -67,21 +74,33 @@ pub fn networks() -> Result<Vec<Network>, String> {
 
 /// One access point as wlanapi heard it. Its width and the centre of its bonded channel come
 /// from the operation elements of its beacon, which sit `ulIeOffset` bytes from the start of the
-/// entry.
+/// entry inside the `WLAN_BSS_LIST` allocation starting at `base` (`total` bytes long).
 ///
-/// SAFETY: `entry` must be inside a list wlanapi returned, which keeps its elements after it.
-unsafe fn network(entry: &WLAN_BSS_ENTRY, joined: Option<[u8; 6]>) -> Network {
+/// SAFETY: `base` must point to a valid `total`-byte `WLAN_BSS_LIST` allocation that contains
+/// `entry` at `entry_offset`.
+unsafe fn network(
+    entry: &WLAN_BSS_ENTRY,
+    base: *const u8,
+    entry_offset: usize,
+    total: usize,
+    joined: Option<[u8; 6]>,
+) -> Option<Network> {
+    let freq_mhz = entry.ulChCenterFrequency / 1000;
+    if freq_mhz == 0 {
+        return None;
+    }
     let ssid = &entry.dot11Ssid;
     let name = String::from_utf8_lossy(&ssid.ucSSID[..(ssid.uSSIDLength as usize).min(32)]);
-    let ies = unsafe {
-        let start = (entry as *const WLAN_BSS_ENTRY)
-            .cast::<u8>()
-            .add(entry.ulIeOffset as usize);
-        slice::from_raw_parts(start, entry.ulIeSize as usize)
+    let ie_start = entry_offset.checked_add(entry.ulIeOffset as usize);
+    let ie_len = entry.ulIeSize as usize;
+    let ies = match ie_start.and_then(|start| start.checked_add(ie_len).map(|end| (start, end))) {
+        Some((start, end)) if end <= total => unsafe {
+            slice::from_raw_parts(base.add(start), ie_len)
+        },
+        _ => &[],
     };
-    let freq_mhz = entry.ulChCenterFrequency / 1000;
     let (width_mhz, centre_mhz) = bond_from_ies(ies, freq_mhz);
-    Network {
+    Some(Network {
         ssid: survey::ssid(&name),
         bssid: Some(mac(entry.dot11Bssid)),
         freq_mhz,
@@ -89,7 +108,7 @@ unsafe fn network(entry: &WLAN_BSS_ENTRY, joined: Option<[u8; 6]>) -> Network {
         centre_mhz: Some(centre_mhz),
         signal_dbm: entry.lRssi,
         connected: joined == Some(entry.dot11Bssid),
-    }
+    })
 }
 
 /// The BSSID the card is joined to, if it is.
@@ -109,13 +128,15 @@ unsafe fn joined_bssid(handle: *mut core::ffi::c_void, card: &GUID) -> Option<[u
             null_mut(),
         )
     };
-    if status != 0 {
+    if status != 0 || data.is_null() {
         return None;
     }
-    let connection = data.cast::<WLAN_CONNECTION_ATTRIBUTES>();
-    let bssid = unsafe { (*connection).wlanAssociationAttributes.dot11Bssid };
+    let bssid = (size as usize >= size_of::<WLAN_CONNECTION_ATTRIBUTES>()).then(|| {
+        let connection = data.cast::<WLAN_CONNECTION_ATTRIBUTES>();
+        unsafe { (*connection).wlanAssociationAttributes.dot11Bssid }
+    });
     unsafe { WlanFreeMemory(data) };
-    Some(bssid)
+    bssid
 }
 
 fn mac(bytes: [u8; 6]) -> String {

@@ -152,6 +152,7 @@ mod unix {
                     {
                         return Err("timed out".to_string());
                     }
+                    Err(why) if why.kind() == ErrorKind::Interrupted => continue,
                     Err(why) => {
                         // A router's answer on Linux's error queue; an earlier echo's is passed
                         // over. Nothing there (no TTL set) is the error itself.
@@ -222,8 +223,9 @@ mod unix {
             let mut any = false;
             loop {
                 // The echo that failed (its ICMP header is enough), and the note about why.
+                // u64-aligned so CMSG_FIRSTHDR returns a properly aligned libc::cmsghdr.
                 let mut echo = [0u8; 64];
-                let mut note = [0u8; 256];
+                let mut note = [0u64; 32];
                 let mut part = libc::iovec {
                     iov_base: echo.as_mut_ptr().cast(),
                     iov_len: echo.len(),
@@ -233,7 +235,7 @@ mod unix {
                 message.msg_iov = &mut part;
                 message.msg_iovlen = 1;
                 message.msg_control = note.as_mut_ptr().cast();
-                message.msg_controllen = note.len() as _;
+                message.msg_controllen = size_of_val(&note) as _;
                 // SAFETY: every buffer the header points at is a live local of the size it says.
                 let size = unsafe {
                     libc::recvmsg(
@@ -246,14 +248,21 @@ mod unix {
                     return any.then_some(found);
                 }
                 any = true;
-                let ours = size >= 8 && echo[6..8] == seq.to_be_bytes();
-                // SAFETY: the kernel filled `note` with whole control messages, which these
-                // macros walk; the error and the router's address after it are read unaligned.
+                let ours = size >= 8
+                    && echo[6..8] == seq.to_be_bytes()
+                    && (message.msg_flags & libc::MSG_CTRUNC) == 0;
+                // SAFETY: `note` is aligned for cmsghdr and filled with whole control messages
+                // by the kernel; each length is checked before reading the payload unaligned.
                 unsafe {
+                    let min_len = libc::CMSG_LEN(
+                        (size_of::<libc::sock_extended_err>() + size_of::<libc::sockaddr_in>())
+                            as u32,
+                    ) as usize;
                     let mut header = libc::CMSG_FIRSTHDR(&message);
                     while ours && !header.is_null() {
                         if (*header).cmsg_level == libc::SOL_IP
                             && (*header).cmsg_type == libc::IP_RECVERR
+                            && ((*header).cmsg_len as usize) >= min_len
                         {
                             let error = libc::CMSG_DATA(header).cast::<libc::sock_extended_err>();
                             let error_read = error.read_unaligned();
@@ -336,7 +345,7 @@ mod windows {
                     &options,
                     (&mut answer as *mut Reply).cast(),
                     size_of::<Reply>() as u32,
-                    timeout.as_millis() as u32,
+                    timeout.as_millis().clamp(1, u32::MAX as u128) as u32,
                 )
             };
             let took = sent.elapsed();
@@ -346,13 +355,13 @@ mod windows {
                 _ => answer.reply.Status,
             };
             let from = Ipv4Addr::from(answer.reply.Address.to_ne_bytes());
-            match status {
-                0 | IP_TTL_EXPIRED_TRANSIT => Ok(Answer { from, took }),
-                IP_REQ_TIMED_OUT => Err("timed out".to_string()),
-                IP_DEST_HOST_UNREACHABLE | IP_DEST_NET_UNREACHABLE => {
+            match (replies, status) {
+                (1.., 0 | IP_TTL_EXPIRED_TRANSIT) => Ok(Answer { from, took }),
+                (_, IP_REQ_TIMED_OUT) => Err("timed out".to_string()),
+                (_, IP_DEST_HOST_UNREACHABLE | IP_DEST_NET_UNREACHABLE) => {
                     Err("unreachable".to_string())
                 }
-                code => Err(format!("windows error {code}")),
+                (_, code) => Err(format!("windows error {code}")),
             }
         }
     }

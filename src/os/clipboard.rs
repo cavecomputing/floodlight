@@ -33,12 +33,23 @@ pub fn copy(text: &str) -> Result<(), String> {
             Some(mut stdin) => stdin.write_all(text.as_bytes()),
             None => Ok(()),
         };
-        failed = Some(match written.and_then(|()| child.wait()) {
-            Ok(status) if status.success() => return Ok(()),
-            Ok(status) => format!("{program} exited with {status}"),
+        // Always reap the child even if writing failed (e.g. wl-copy exiting under X11).
+        let waited = child.wait();
+        failed = Some(match waited {
+            Ok(status) if !status.success() => format!("{program} exited with {status}"),
+            Ok(_) => match written {
+                Ok(()) => return Ok(()),
+                Err(error) => format!("{program}: {error}"),
+            },
             Err(error) => format!("{program}: {error}"),
         });
     }
-    Err(failed
-        .unwrap_or_else(|| "no clipboard tool found (wl-clipboard, xclip or xsel)".to_string()))
+    let missing = if cfg!(target_os = "macos") {
+        "no clipboard tool found (pbcopy)"
+    } else if cfg!(windows) {
+        "no clipboard tool found (clip)"
+    } else {
+        "no clipboard tool found (wl-clipboard, xclip or xsel)"
+    };
+    Err(failed.unwrap_or_else(|| missing.to_string()))
 }

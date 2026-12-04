@@ -4,7 +4,7 @@
 //! is the thing to see. Nothing is ever requested, so no address is taken. No UI.
 
 use crate::scan::arp;
-use crate::scan::hosts::Vendor;
+use crate::scan::hosts::{Vendor, printable};
 use crate::scan::vendor::Vendors;
 use anyhow::bail;
 use socket2::{Domain, Protocol, Socket, Type};
@@ -72,12 +72,16 @@ pub fn survey(runtime: &Runtime, listen: Duration) -> anyhow::Result<Survey> {
     socket.send_to(&discover, (Ipv4Addr::BROADCAST, SERVER_PORT))?;
     let mut heard: Vec<(Ipv4Addr, Duration, Offer)> = Vec::new();
     let mut buffer = [0; 1500];
-    while let Some(left) = listen.checked_sub(started.elapsed()) {
-        if !resent && started.elapsed() >= listen / 2 {
+    loop {
+        let elapsed = started.elapsed();
+        let Some(left) = listen.checked_sub(elapsed) else {
+            break;
+        };
+        if !resent && elapsed >= listen / 2 {
             socket.send_to(&discover, (Ipv4Addr::BROADCAST, SERVER_PORT))?;
             resent = true;
         }
-        let until_resend = (listen / 2).saturating_sub(started.elapsed());
+        let until_resend = (listen / 2).saturating_sub(elapsed);
         let wait = if resent { left } else { left.min(until_resend) };
         socket.set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
         let (length, from) = match socket.recv_from(&mut buffer) {
@@ -86,7 +90,10 @@ pub fn survey(runtime: &Runtime, listen: Duration) -> anyhow::Result<Survey> {
             Err(error)
                 if matches!(
                     error.kind(),
-                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::ConnectionReset
+                    ErrorKind::WouldBlock
+                        | ErrorKind::TimedOut
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::Interrupted
                 ) =>
             {
                 continue;
@@ -105,41 +112,42 @@ pub fn survey(runtime: &Runtime, listen: Duration) -> anyhow::Result<Survey> {
             heard.push((*from.ip(), started.elapsed(), offer));
         }
     }
-    let neighbours = runtime.block_on(async {
-        // A broadcast offer leaves no ARP entry behind, so ask for each sender's MAC.
-        for (from, _, _) in &heard {
-            crate::scan::ping::poke(*from).await;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        arp::read().await
-    });
-    let vendors = Vendors::load();
-    let servers = heard
-        .into_iter()
-        .map(|(from, took, offer)| {
-            let address = offer.server.unwrap_or(from);
-            let mac = neighbours.get(&from).map(|neighbour| neighbour.mac.clone());
-            Server {
-                address,
-                relay: (from != address).then_some(from),
-                vendor: match &mac {
-                    Some(mac) => vendors.lookup(mac),
-                    None => Vendor::Unknown,
-                },
-                mac,
-                took,
-                offer,
+    let servers = if heard.is_empty() {
+        Vec::new()
+    } else {
+        let neighbours = runtime.block_on(async {
+            // A broadcast offer leaves no ARP entry behind, so ask for each sender's MAC.
+            for (from, _, _) in &heard {
+                crate::scan::ping::poke(*from).await;
             }
-        })
-        .collect();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            arp::read().await
+        });
+        let vendors = Vendors::load();
+        heard
+            .into_iter()
+            .map(|(from, took, offer)| {
+                let address = offer.server.unwrap_or(from);
+                let mac = neighbours.get(&from).map(|neighbour| neighbour.mac.clone());
+                Server {
+                    address,
+                    relay: (from != address).then_some(from),
+                    vendor: match &mac {
+                        Some(mac) => vendors.lookup(mac),
+                        None => Vendor::Unknown,
+                    },
+                    mac,
+                    took,
+                    offer,
+                }
+            })
+            .collect()
+    };
+    let [a, b, c, d, e, f] = mac;
     Ok(Survey {
         servers,
         listened: listen,
-        mac: mac
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<Vec<_>>()
-            .join(":"),
+        mac: format!("{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}"),
     })
 }
 
@@ -148,6 +156,10 @@ pub fn survey(runtime: &Runtime, listen: Duration) -> anyhow::Result<Survey> {
 fn client_socket() -> anyhow::Result<UdpSocket> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     socket.set_reuse_address(true)?;
+    // macOS requires SO_REUSEPORT alongside SO_REUSEADDR to share port 68 with configd;
+    // Linux and Windows only need SO_REUSEADDR.
+    #[cfg(target_os = "macos")]
+    socket.set_reuse_port(true)?;
     socket.set_broadcast(true)?;
     let address = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, CLIENT_PORT);
     match socket.bind(&address.into()) {
@@ -202,7 +214,14 @@ pub fn read_offer(packet: &[u8], xid: u32) -> Option<Offer> {
         return None;
     }
     let address = |bytes: &[u8]| Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]);
-    let addresses = |bytes: &[u8]| bytes.chunks_exact(4).map(address).collect::<Vec<_>>();
+    let addresses = |bytes: &[u8]| {
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&chunk| Ipv4Addr::from(chunk))
+            .collect::<Vec<_>>()
+    };
     let mut offer = Offer {
         address: address(&packet[16..20]),
         server: None,
@@ -232,11 +251,9 @@ pub fn read_offer(packet: &[u8], xid: u32) -> Option<Offer> {
             (3, _) => offer.routers = addresses(value),
             (6, _) => offer.dns = addresses(value),
             (15, _) => {
-                offer.domain = Some(
-                    String::from_utf8_lossy(value)
-                        .trim_end_matches('\0')
-                        .to_string(),
-                )
+                let text = String::from_utf8_lossy(value);
+                let clean = printable(text.trim_end_matches('\0'));
+                offer.domain = (!clean.is_empty()).then_some(clean);
             }
             (51, 4) => offer.lease = Some(u32::from_be_bytes(value.try_into().ok()?)),
             _ => {}
@@ -295,6 +312,16 @@ mod tests {
         assert_eq!(offer.dns, [ip("192.168.1.1"), ip("1.1.1.1")]);
         assert_eq!(offer.domain.as_deref(), Some("lan"));
         assert_eq!(offer.lease, Some(86400));
+
+        // Control characters in a rogue server's domain are stripped, and an empty one is None.
+        let escape = [
+            53, 1, 2, 15, 7, b'\x1b', b'[', b'3', b'1', b'm', b'o', b'k', 255,
+        ];
+        let offer = read_offer(&offer_packet(7, &escape), 7).expect("an offer");
+        assert_eq!(offer.domain.as_deref(), Some("[31mok"));
+        let empty = [53, 1, 2, 15, 1, 0, 255];
+        let offer = read_offer(&offer_packet(7, &empty), 7).expect("an offer");
+        assert_eq!(offer.domain, None);
     }
 
     #[test]

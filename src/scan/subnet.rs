@@ -71,25 +71,28 @@ fn interfaces() -> Vec<(String, Ipv4Net)> {
         .collect()
 }
 
-/// The LAN this machine is most likely on: a private range of a sweepable size, on a wired or
-/// wireless interface (`en*`, `eth*`, `wl*`) before VPN tunnels and bridges, and the one the
-/// gateway is on before the rest. Windows names its interfaces for people (`Wi-Fi`, `VirtualBox
-/// Host-Only Network`), so there the gateway is what tells the LAN from a virtual machine's.
+/// The LAN this machine is most likely on: the interface carrying the default gateway first,
+/// then a private range of a sweepable size on a wired or wireless interface (`en*`, `eth*`,
+/// `wl*`) before VPN tunnels and bridges.
 fn local(mine: &[(String, Ipv4Net)], gateway: Option<Ipv4Addr>) -> Option<Subnet> {
     let mut candidates: Vec<&(String, Ipv4Net)> = mine
         .iter()
         .filter(|(_, net)| (WIDEST_PREFIX..=30).contains(&net.prefix_len()))
         .collect();
-    candidates.sort_by_key(|(name, net)| {
+    fn rank(
+        (name, net): &(String, Ipv4Net),
+        gateway: Option<Ipv4Addr>,
+    ) -> (bool, bool, bool, &str) {
         let lan_like = name.starts_with("en") || name.starts_with("eth") || name.starts_with("wl");
         let has_gateway = gateway.is_some_and(|gateway| net.contains(&gateway));
         (
+            !has_gateway,
             !net.addr().is_private(),
             !lan_like,
-            !has_gateway,
-            name.clone(),
+            name.as_str(),
         )
-    });
+    }
+    candidates.sort_by(|a, b| rank(a, gateway).cmp(&rank(b, gateway)));
     let (name, net) = candidates.first()?;
     Some(Subnet {
         net: net.trunc(),
@@ -145,5 +148,16 @@ mod tests {
         ];
         let subnet = local(&mine, Some(Ipv4Addr::new(192, 168, 1, 1))).unwrap();
         assert_eq!(subnet.interface.as_deref(), Some("Wi-Fi"));
+    }
+
+    #[test]
+    fn prefers_the_gateways_interface_over_unrelated_eth_or_docker() {
+        let mine = vec![
+            ("eth1".to_string(), "192.168.50.2/24".parse().unwrap()),
+            ("docker0".to_string(), "172.17.0.1/16".parse().unwrap()),
+            ("br0".to_string(), "100.64.1.20/24".parse().unwrap()),
+        ];
+        let subnet = local(&mine, Some(Ipv4Addr::new(100, 64, 1, 1))).unwrap();
+        assert_eq!(subnet.interface.as_deref(), Some("br0"));
     }
 }

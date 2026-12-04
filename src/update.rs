@@ -7,8 +7,9 @@ use crate::speedtest::cloudflare;
 use anyhow::{Context, bail};
 use std::ffi::OsString;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 use ureq::Agent;
 
@@ -64,17 +65,21 @@ pub fn run() -> anyhow::Result<String> {
     Ok(format!("updated v{current} to {tag} · {}", exe.display()))
 }
 
-/// Whether the release tagged `tag` (`v0.7.1`) is newer than `current` (`0.7.0`), number by number.
+/// Whether the release tagged `tag` (`v0.7.1`) is newer than `current` (`0.7.0`), number by number,
+/// with a final release newer than a pre-release of the same version.
 fn newer(tag: &str, current: &str) -> bool {
-    let numbers = |version: &str| -> Vec<u64> {
-        version
-            .trim_start_matches('v')
-            .split(['.', '-'])
-            .take(3)
-            .map(|number| number.parse().unwrap_or(0))
-            .collect()
-    };
-    numbers(tag) > numbers(current)
+    fn parse(version: &str) -> ([u64; 3], bool, &str) {
+        let trimmed = version.trim_start_matches('v');
+        let (core, pre) = trimmed.split_once('-').unwrap_or((trimmed, ""));
+        let mut numbers = core.split('.').map(|number| number.parse().unwrap_or(0));
+        let triple = [
+            numbers.next().unwrap_or(0),
+            numbers.next().unwrap_or(0),
+            numbers.next().unwrap_or(0),
+        ];
+        (triple, pre.is_empty(), pre)
+    }
+    parse(tag) > parse(current)
 }
 
 /// The release file built for this system, as release.yml names it; none for macOS or ARM.
@@ -90,24 +95,31 @@ fn asset(tag: &str) -> Option<String> {
 }
 
 /// The binary from the download: Windows' is the `.exe` itself, Linux's is inside a `.tar.gz`,
-/// which the system's own `tar` (on every Linux) writes out to us.
+/// piped straight through the system's own `tar` (no temporary file in `/tmp`).
 fn unpack(download: Vec<u8>) -> anyhow::Result<Vec<u8>> {
     if cfg!(windows) {
+        if !download.starts_with(b"MZ") {
+            bail!("the download wasn't a Windows executable");
+        }
         return Ok(download);
     }
-    let archive = std::env::temp_dir().join(format!(
-        "{}-update-{}.tar.gz",
-        brand::BIN,
-        std::process::id()
-    ));
-    fs::write(&archive, &download).context("couldn't save the download")?;
-    let tar = std::process::Command::new("tar")
-        .arg("-xzOf")
-        .arg(&archive)
-        .arg(brand::BIN)
-        .output();
-    let _ = fs::remove_file(&archive);
-    let tar = tar.context("couldn't run tar to unpack the download")?;
+    let mut child = std::process::Command::new("tar")
+        .args(["-xzOf", "-", brand::BIN])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("couldn't run tar to unpack the download")?;
+    let mut stdin = child.stdin.take();
+    let tar = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            if let Some(mut stdin) = stdin.take() {
+                let _ = stdin.write_all(&download);
+            }
+        });
+        child.wait_with_output()
+    })
+    .context("couldn't run tar to unpack the download")?;
     if !tar.status.success() || tar.stdout.is_empty() {
         bail!(
             "couldn't unpack the download: {}",
@@ -137,11 +149,17 @@ fn replace(exe: &Path, binary: &[u8]) -> anyhow::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&new, fs::Permissions::from_mode(0o755))?;
+        if let Err(error) = fs::set_permissions(&new, fs::Permissions::from_mode(0o755)) {
+            let _ = fs::remove_file(&new);
+            return Err(error.into());
+        }
     }
     if cfg!(windows) {
         let _ = fs::remove_file(&old);
-        fs::rename(exe, &old).context("couldn't move the running binary aside")?;
+        if let Err(error) = fs::rename(exe, &old) {
+            let _ = fs::remove_file(&new);
+            return Err(error).context("couldn't move the running binary aside");
+        }
     }
     if let Err(error) = fs::rename(&new, exe) {
         if cfg!(windows) {
@@ -162,6 +180,9 @@ mod tests {
         assert!(newer("v0.7.1", "0.7.0"));
         assert!(newer("v0.10.0", "0.9.3"));
         assert!(newer("v1.0.0", "0.99.99"));
+        assert!(newer("v0.8.0", "0.8.0-rc.1"));
+        assert!(newer("v0.8.0-rc.2", "0.8.0-rc.1"));
+        assert!(!newer("v0.8.0-rc.1", "0.8.0"));
         assert!(!newer("v0.7.0", "0.7.0"));
         assert!(!newer("v0.6.3", "0.7.0"));
     }

@@ -73,19 +73,26 @@ pub fn gateway() -> Option<Ipv4Addr> {
     }
 }
 
-/// The default route's gateway in /proc/net/route: destination `00000000`, the gateway flag (2)
-/// set, the address in hex with its bytes the wrong way round.
+/// The default route's gateway in /proc/net/route: destination and mask `00000000`, up and
+/// gateway flags (`0x3`) set, lowest metric first, the address in host-order hex.
 #[cfg_attr(windows, allow(dead_code))]
 fn linux_gateway(table: &str) -> Option<Ipv4Addr> {
-    table.lines().skip(1).find_map(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let flags = u16::from_str_radix(fields.get(3)?, 16).ok()?;
-        if *fields.get(1)? != "00000000" || flags & 2 == 0 {
-            return None;
-        }
-        let hex = u32::from_str_radix(fields.get(2)?, 16).ok()?;
-        Some(Ipv4Addr::from(hex.to_le_bytes()))
-    })
+    table
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let flags = u16::from_str_radix(fields.get(3)?, 16).ok()?;
+            if *fields.get(1)? != "00000000" || *fields.get(7)? != "00000000" || flags & 0x3 != 0x3
+            {
+                return None;
+            }
+            let metric: u32 = fields.get(6)?.parse().ok()?;
+            let hex = u32::from_str_radix(fields.get(2)?, 16).ok()?;
+            Some((metric, Ipv4Addr::from(hex.to_ne_bytes())))
+        })
+        .min_by_key(|(metric, _)| *metric)
+        .map(|(_, ip)| ip)
 }
 
 /// The `gateway: 192.168.1.1` line of `route -n get default`.
@@ -107,13 +114,15 @@ mod tests {
     fn reads_the_gateway_from_linux_routes() {
         let table = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
                      wlan0\t0001A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0\n\
-                     wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n";
+                     tun0\t00000000\t01000A0A\t0003\t0\t0\t50\t00000080\t0\t0\t0\n\
+                     wlan0\t00000000\t0201A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n\
+                     eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n";
         assert_eq!(linux_gateway(table), Some(Ipv4Addr::new(192, 168, 1, 1)));
         assert_eq!(
             linux_gateway(
                 table
                     .lines()
-                    .take(2)
+                    .take(3)
                     .collect::<Vec<_>>()
                     .join("\n")
                     .as_str()
