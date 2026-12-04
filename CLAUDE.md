@@ -15,7 +15,9 @@ system's name server or one typed, saying how fast and whether authoritatively, 
 registered it. `lanspeed` measures the throughput between two machines on the LAN, iperf-style:
 `--serve` on one, `--connect` from the other, over TCP or UDP. `calc` works out a subnet's
 network, broadcast, usable range and masks. `wanip` prints the network's public address,
-IPv4 and IPv6, with its provider and place. `wake` sends a Wake-on-LAN packet to a MAC. Linux
+IPv4 and IPv6, with its provider and place. `dhcp` finds every DHCP server on the network by
+broadcasting a discover and listening for offers, so a second (rogue) one shows. `wake` sends a
+Wake-on-LAN packet to a MAC. Linux
 (the owner's Omarchy/Hyprland machines) comes first, and it also builds and runs on macOS and
 Windows: a change for one OS must leave the others working, Linux above all.
 
@@ -146,6 +148,7 @@ cargo run -- lanspeed --serve                                # wait for a client
 cargo run -- lanspeed --connect 192.168.1.20 --udp --bitrate 500 --streams 4 --time 30 --plain
 cargo run -- calc 192.168.1.0 255.255.252.0                 # the subnet worked out, printed (IPv6 too)
 cargo run -- wanip                                          # the public IPv4 and IPv6 addresses, printed
+sudo target/debug/floodlight dhcp --time 10                 # every DHCP server answering, printed (Linux needs root)
 cargo run -- wake aa:bb:cc:dd:ee:ff --broadcast 192.168.1.255    # the magic packet, one line, exit
 cargo run -- sweep --report out.pdf    # one sweep written as a PDF report, then exit (wireless too)
 cargo run -- wireless --report out.pdf --scan-for 20    # scan 20 s before writing (default 10)
@@ -304,6 +307,16 @@ for the provider and the city, all at once, 5 s each. Printed like `calc` (`ui/w
 family that didn't answer says `none` and why, and it fails only when neither did. No screen,
 no report.
 
+`dhcp`: binds UDP 68 (shared through socket2's reuse-address, since the OS's own DHCP client
+may hold it), broadcasts a DHCPDISCOVER to 255.255.255.255:67 as a random locally administered
+MAC with the broadcast flag set (so offers come back broadcast), again halfway through `--time`
+(5 s), and keeps the first DHCPOFFER from each server (option 54, else the sender). The packet is
+built and read by hand in `dhcp.rs`, no crate. Each sender is poked and looked up in the ARP
+table for its MAC and maker. Printed like `calc` (`ui/dhcp.rs`), more than one server in the
+warning colour; `--report` writes a section a server. Port 68 is under 1024, so Linux needs root
+or `cap_net_bind_service` (the error says how); Windows and macOS (since 10.14) don't. Checked
+against stand-in servers in the sandbox only, so far.
+
 `wake MAC...`: reads every MAC first (through `normalize_mac`, so any format the sweep reads),
 then broadcasts each its magic packet (six `0xff` bytes, the MAC sixteen times) over UDP to
 `--broadcast` (255.255.255.255 unless told) on `--port` (9), prints a line a MAC and exits.
@@ -372,6 +385,7 @@ src/
   calc.rs                the subnet calculator: parsing the prefix or mask, the rows it prints, no UI
   wanip.rs               the public addresses: Cloudflare's trace or ipify for each family, /meta
                          for the provider, no UI
+  dhcp.rs                the DHCP servers: the discover broadcast, reading the offers, no UI
   wake.rs                Wake-on-LAN: the magic packet and the broadcast that sends it, no UI
   os/                    the OS outside the network
     clipboard.rs         copying through pbcopy / wl-copy / xclip / xsel / clip
@@ -386,6 +400,7 @@ src/
     trace.rs             the trace report: how far and where loss starts, a row a hop, loss and
                          latency charts by hop
     dns.rs               the lookup's report: the answer, the records under authoritative or not, the whois
+    dhcp.rs              the DHCP report: how many servers answered, a section a server
     lanspeed.rs          the LAN speed report: the throughput each way, a chart a direction, a row a run
   ui/                    everything on screen
     theme.rs             colour roles as ratatui styles, in the terminal's own colours (the
@@ -397,6 +412,7 @@ src/
     trace.rs             the trace screen: how far and where loss starts, a row a hop
     dns.rs               the lookup printed to the terminal: a `#` line a lookup, a row a record, the whois
     calc.rs              the subnet printed to the terminal: a row a value
+    dhcp.rs              the DHCP servers printed to the terminal: the verdict, a block of rows a server
     wanip.rs             the public addresses printed to the terminal: a row a value
     lanspeed.rs          the LAN speed screens: the client's (a row an interval, a total a direction, a
                          graph a direction) and the server's (a row a test served, a graph each way)
@@ -443,7 +459,8 @@ at the bottom of the file they test.
   `IcmpSendEcho` (Windows), never a raw socket. Hosts are found with the system `ping` (on Windows `IcmpSendEcho`, since `ping.exe`
   prints in the system's language) plus a one-byte UDP datagram to the
   discard port (which makes the OS resolve the MAC even for hosts that ignore pings), and the MACs
-  come from the OS's ARP table. Nothing opens a raw socket, so nothing needs root or setcap.
+  come from the OS's ARP table. Nothing opens a raw socket, so nothing needs root or setcap. The one exception is `dhcp`: offers only ever arrive on UDP port 68, which Linux keeps for
+  root, so there it needs `sudo` or `cap_net_bind_service`, and says so when it can't bind.
 - **Names come from the host itself first.** Reverse DNS on a home or office LAN rarely knows a
   camera; the mDNS PTR query (with the unicast-response bit, so the reply comes to our socket)
   is what devices answer. Both run at once; mDNS wins.

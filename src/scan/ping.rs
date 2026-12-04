@@ -42,7 +42,7 @@ pub async fn probe(ip: Ipv4Addr, wait: Duration) -> Option<f32> {
 
 /// A one-byte datagram to the discard port. The host needn't listen: sending it makes the OS
 /// resolve the address, and the ARP table keeps the answer.
-async fn poke(ip: Ipv4Addr) {
+pub async fn poke(ip: Ipv4Addr) {
     if let Ok(socket) = tokio::net::UdpSocket::bind("0.0.0.0:0").await {
         let _ = socket.send_to(&[0], (ip, 9)).await;
     }

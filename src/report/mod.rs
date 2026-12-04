@@ -1,6 +1,7 @@
 //! The PDF reports for `--report`: one sweep, survey, speed test, LAN speed test, set of pings,
-//! trace or lookup, written as a document to hand a client or a manager. Nothing in here draws on the screen.
+//! trace, lookup or DHCP survey, written as a document to hand a client or a manager. Nothing in here draws on the screen.
 
+pub mod dhcp;
 pub mod dns;
 pub mod lanspeed;
 pub mod pdf;

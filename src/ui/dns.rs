@@ -70,7 +70,7 @@ pub fn record_words(record: &Record) -> [String; 4] {
 }
 
 /// Seconds as the larger unit they make: `300` is `5m`, `86400` is `1d`, `90` stays `90s`.
-fn ttl(seconds: u32) -> String {
+pub fn ttl(seconds: u32) -> String {
     match seconds {
         0 => "0s".to_string(),
         s if s % 86400 == 0 => format!("{}d", s / 86400),

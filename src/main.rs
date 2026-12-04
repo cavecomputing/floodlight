@@ -3,6 +3,7 @@
 
 mod brand;
 mod calc;
+mod dhcp;
 mod dns;
 mod lanspeed;
 mod os;
@@ -163,6 +164,12 @@ enum Mode {
     },
     /// The network's public IPv4 and IPv6 addresses and provider.
     Wanip,
+    /// Find every DHCP server answering here: more than one is trouble.
+    Dhcp {
+        /// Seconds to listen for offers.
+        #[arg(long, value_name = "SECONDS", default_value_t = 5)]
+        time: u64,
+    },
     /// Wake a machine by its MAC with a Wake-on-LAN magic packet.
     Wake {
         /// Like aa:bb:cc:dd:ee:ff, aabb.ccdd.eeff or aabbccddeeff.
@@ -352,6 +359,17 @@ fn main() -> anyhow::Result<()> {
             ui::wanip::print(&wan, args.plain);
             Ok(())
         }
+        Mode::Dhcp { time } => {
+            if !(1..=60).contains(&time) {
+                bail!("--time is 1 to 60 seconds");
+            }
+            let survey = dhcp::survey(&runtime, Duration::from_secs(time))?;
+            if let Some(path) = &args.report {
+                return report::dhcp::write(path, &survey);
+            }
+            ui::dhcp::print(&survey, args.plain);
+            Ok(())
+        }
         Mode::Wake {
             macs,
             broadcast,
@@ -475,6 +493,10 @@ mod tests {
         assert!(matches!(
             Args::try_parse_from([brand::BIN, "wanip", "--plain"]).map(|args| args.mode),
             Ok(Mode::Wanip)
+        ));
+        assert!(matches!(
+            Args::try_parse_from([brand::BIN, "dhcp", "--time", "3"]).map(|args| args.mode),
+            Ok(Mode::Dhcp { time: 3 })
         ));
         let named = ["wake", "aa:bb:cc:dd:ee:ff", "--broadcast", "lan"];
         assert!(Args::try_parse_from([brand::BIN].into_iter().chain(named)).is_err());

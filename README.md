@@ -31,6 +31,7 @@ mode's own options.
 | [`dns`](#dns) | a name's records from the system's name server or any other, timed, authoritative or not, and its whois |
 | [`lanspeed`](#lanspeed) | the throughput between this machine and another on the LAN, iperf-style, over TCP or UDP |
 | [`calc`](#calc) | a subnet worked out: network, broadcast, usable range, host count, mask and wildcard |
+| [`dhcp`](#dhcp) | every DHCP server handing out addresses here, and what each offers: more than one is a rogue |
 | [`wake`](#wake) | a Wake-on-LAN magic packet to wake a sleeping machine by its MAC |
 
 | Shared option | What it does |
@@ -326,6 +327,28 @@ floodlight calc 2001:db8::/48                    # IPv6
 floodlight calc 10.0.4.0/22 --plain              # without colour
 ```
 
+## dhcp
+
+Finds the DHCP servers on the network this machine is on: it broadcasts a discover, the way a
+new device asks for an address, listens for 5 seconds (`--time SECONDS`) and prints every server
+that offered one: its address, its MAC and maker, how fast it answered, and what it offered (the
+address, mask, router, name servers, domain and lease). A network should have one; a second (a
+forgotten router, a misconfigured access point) hands out wrong routers and addresses and breaks
+things in odd ways, so more than one is flagged. It asks as a made-up MAC and never requests the
+address offered, so nothing is leased and this machine's own address is left alone. A server
+answering through a relay shows the relay as `via`.
+
+```bash
+floodlight dhcp                  # listen 5 s, print every server heard
+floodlight dhcp --time 10        # listen longer, for a slow server
+floodlight dhcp --plain          # without colour
+floodlight dhcp --report dhcp.pdf    # write it as a PDF report
+```
+
+Offers come back to UDP port 68, which Linux keeps for root, so on Linux run it with `sudo`, or
+allow the binary once with `sudo setcap cap_net_bind_service=+ep "$(command -v floodlight)"`.
+Windows and macOS need nothing.
+
 ## wake
 
 Wakes a sleeping machine by sending a Wake-on-LAN magic packet to its MAC address, then prints a
@@ -345,7 +368,7 @@ to forward it; `--broadcast` can name the far subnet's broadcast address when on
 
 ## --report
 
-Add `--report FILE` to `sweep`, `wireless`, `speedtest`, `ping`, `dns` or `lanspeed` to run it, write it to `FILE` as
+Add `--report FILE` to `sweep`, `wireless`, `speedtest`, `ping`, `dns`, `lanspeed` or `dhcp` to run it, write it to `FILE` as
 a PDF, and exit. The report is a Letter page or more, laid out to hand to a client or a manager:
 a header with the date and the key numbers, then the charts and tables.
 
@@ -372,6 +395,8 @@ a header with the date and the key numbers, then the charts and tables.
 - The DNS report leads with the name, the server and how the answer went, then a table of
   records for each lookup, headed authoritative or non-authoritative, and the whois fields when
   asked for.
+- The DHCP report leads with how many servers answered, then each server's address, MAC, maker
+  and what it offered.
 
 The PDF uses the fonts every PDF reader has built in, so it needs nothing installed and opens
 anywhere.
