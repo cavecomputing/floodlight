@@ -17,7 +17,7 @@ registered it. `lanspeed` measures the throughput between two machines on the LA
 network, broadcast, usable range and masks. `wanip` prints the network's public address,
 IPv4 and IPv6, with its provider and place. `dhcp` finds every DHCP server on the network by
 broadcasting a discover and listening for offers, so a second (rogue) one shows. `wake` sends a
-Wake-on-LAN packet to a MAC. Linux
+Wake-on-LAN packet to a MAC. `update` replaces the binary with the latest GitHub release. Linux
 (the owner's Omarchy/Hyprland machines) comes first, and it also builds and runs on macOS and
 Windows: a change for one OS must leave the others working, Linux above all.
 
@@ -150,6 +150,7 @@ cargo run -- calc 192.168.1.0 255.255.252.0                 # the subnet worked 
 cargo run -- wanip                                          # the public IPv4 and IPv6 addresses, printed
 sudo target/debug/floodlight dhcp --time 10                 # every DHCP server answering, printed (Linux needs root)
 cargo run -- wake aa:bb:cc:dd:ee:ff --broadcast 192.168.1.255    # the magic packet, one line, exit
+cargo run -- update                                         # the latest release over this binary (here target/debug's)
 cargo run -- sweep --report out.pdf    # one sweep written as a PDF report, then exit (wireless too)
 cargo run -- wireless --report out.pdf --scan-for 20    # scan 20 s before writing (default 10)
 
@@ -322,6 +323,16 @@ then broadcasts each its magic packet (six `0xff` bytes, the MAC sixteen times) 
 `--broadcast` (255.255.255.255 unless told) on `--port` (9), prints a line a MAC and exits.
 Nothing answers a wake packet, so the line says it was sent, not that the machine woke.
 
+`update`: asks the GitHub API for `brand::REPO`'s latest release (`tag_name`, read with the
+speed test's `cloudflare::field`), and when it is newer than `CARGO_PKG_VERSION`, number by
+number, downloads release.yml's asset for this system through ureq (the Windows `.exe`, or the
+Linux `.tar.gz`, unpacked by the system's `tar`), writes it beside `current_exe()` as `.new` and
+renames it into place. Linux replaces a running binary outright; Windows won't, but lets it be
+renamed, so the old one goes aside as `.old` first, removed by the next update. macOS and ARM
+have no release asset, so it says so and changes nothing. A release's asset names are part of
+this: rename them in release.yml and `update` stops finding them. Checked in the sandbox against
+the real v0.7.0 Linux asset served locally (the sandbox's proxy breaks TLS to GitHub for rustls).
+
 There is no daemon and no state between runs.
 
 The screen is [ratatui](https://ratatui.rs): every tick (50ms) it drains the sweep's channel into
@@ -387,6 +398,7 @@ src/
                          for the provider, no UI
   dhcp.rs                the DHCP servers: the discover broadcast, reading the offers, no UI
   wake.rs                Wake-on-LAN: the magic packet and the broadcast that sends it, no UI
+  update.rs              the latest release for this system, written over the running binary, no UI
   os/                    the OS outside the network
     clipboard.rs         copying through pbcopy / wl-copy / xclip / xsel / clip
   report/                the PDF reports for --report (colours from ui/theme.rs, nothing on screen)

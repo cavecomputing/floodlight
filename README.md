@@ -33,6 +33,7 @@ mode's own options.
 | [`calc`](#calc) | a subnet worked out: network, broadcast, usable range, host count, mask and wildcard |
 | [`dhcp`](#dhcp) | every DHCP server handing out addresses here, and what each offers: more than one is a rogue |
 | [`wake`](#wake) | a Wake-on-LAN magic packet to wake a sleeping machine by its MAC |
+| [`update`](#update) | replace this binary with the latest release, if there is a newer one |
 
 | Shared option | What it does |
 |---|---|
@@ -365,6 +366,20 @@ floodlight wake aa:bb:cc:dd:ee:ff --port 7        # another port (9 by default)
 
 The packet is a broadcast, so it stays on the network this machine is on unless a router is set
 to forward it; `--broadcast` can name the far subnet's broadcast address when one is.
+
+## update
+
+Asks GitHub for the latest release and, if it is newer than this one, downloads the build for
+this system and puts it where the running binary is, then prints a line and exits.
+
+```bash
+floodlight update        # v0.7.0 to v0.7.1, say, or "is the latest release, nothing to do"
+sudo floodlight update   # when it is installed where only root can write, like /usr/local/bin
+```
+
+Releases are built for Windows and Linux on x86_64. On Windows the running `.exe` can't be
+overwritten, so it is renamed `floodlight.exe.old` beside the new one and cleared away by the next
+update. On macOS there is no release to take: build it again with `cargo install --git`.
 
 ## --report
 

@@ -7,6 +7,9 @@
 /// The command people type.
 pub const BIN: &str = "floodlight";
 
+/// The GitHub repository `update` takes releases from (owner/name).
+pub const REPO: &str = "cavecomputing/floodlight";
+
 /// The folder under the OS's data directory that holds the macOS WiFi helper app.
 pub const CONFIG_DIR: &str = "floodlight";
 

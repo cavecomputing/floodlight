@@ -12,6 +12,7 @@ mod report;
 mod scan;
 mod speedtest;
 mod ui;
+mod update;
 mod wake;
 mod wanip;
 mod wifi;
@@ -182,6 +183,8 @@ enum Mode {
         #[arg(long, value_name = "PORT", default_value_t = wake::PORT)]
         port: u16,
     },
+    /// Replace this binary with the latest release's, if it is newer.
+    Update,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -392,6 +395,13 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Mode::Update => {
+            if args.report.is_some() {
+                bail!("update has nothing to report: it replaces this binary");
+            }
+            println!("{}", update::run()?);
+            Ok(())
+        }
     }
 }
 
@@ -497,6 +507,10 @@ mod tests {
         assert!(matches!(
             Args::try_parse_from([brand::BIN, "dhcp", "--time", "3"]).map(|args| args.mode),
             Ok(Mode::Dhcp { time: 3 })
+        ));
+        assert!(matches!(
+            Args::try_parse_from([brand::BIN, "update"]).map(|args| args.mode),
+            Ok(Mode::Update)
         ));
         let named = ["wake", "aa:bb:cc:dd:ee:ff", "--broadcast", "lan"];
         assert!(Args::try_parse_from([brand::BIN].into_iter().chain(named)).is_err());

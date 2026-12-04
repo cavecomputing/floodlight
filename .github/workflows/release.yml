@@ -20,6 +20,8 @@ permissions:
   contents: write # creating the release and uploading the binaries
 
 env:
+  # The files' names ($BIN-$TAG-windows-x86_64.exe, $BIN-$TAG-linux-x86_64.tar.gz) are what
+  # `update` (src/update.rs) downloads: rename them there too.
   # The binary name from Cargo.toml (see src/brand.rs); a rename touches this too.
   BIN: floodlight
   # The tag being released: tag.yml's when it calls, else the one pushed.
