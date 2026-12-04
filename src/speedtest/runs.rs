@@ -171,11 +171,13 @@ impl Runs {
 /// How much one round trip differs from the next, on average: the average step between
 /// neighbours. `ping` measures it the same way.
 pub fn jitter(round_trips: &[f32]) -> Option<f32> {
-    let steps: Vec<f32> = round_trips
-        .windows(2)
-        .map(|w| (w[1] - w[0]).abs())
-        .collect();
-    (!steps.is_empty()).then(|| steps.iter().sum::<f32>() / steps.len() as f32)
+    let mut count = 0usize;
+    let mut sum = 0.0f32;
+    for pair in round_trips.windows(2) {
+        sum += (pair[1] - pair[0]).abs();
+        count += 1;
+    }
+    (count > 0).then(|| sum / count as f32)
 }
 
 /// The value `share` of the way up the sorted values (0.5 is the median), part way between the
@@ -234,20 +236,24 @@ fn run_all(count: u32, wait: Duration, tx: Sender<Event>) {
     let agent = cloudflare::agent();
     for i in 0..count {
         if i > 0 {
-            let _ = tx.send(Event::Waiting(wait));
+            if tx.send(Event::Waiting(wait)).is_err() {
+                return;
+            }
             std::thread::sleep(wait);
         }
-        let _ = tx.send(Event::Started);
+        if tx.send(Event::Started).is_err() {
+            return;
+        }
         let outcome = run(&agent, &tx);
         // Cloudflare's limit is on this machine for a while, so the runs after would only be
         // refused too.
         let limited = matches!(&outcome, Err(why) if why.starts_with(cloudflare::LIMITED));
-        let _ = tx.send(match outcome {
+        let event = match outcome {
             Ok(()) => Event::Finished,
             Err(why) => Event::Failed(why),
-        });
-        if limited {
-            break;
+        };
+        if tx.send(event).is_err() || limited {
+            return;
         }
     }
     let _ = tx.send(Event::Done);
@@ -279,18 +285,22 @@ fn run(agent: &Agent, tx: &Sender<Event>) -> Result<(), String> {
             continue;
         }
         send(Event::Phase(phase));
-        let streams = if bytes >= STREAMS_FROM { STREAMS } else { 1 };
+        let mut streams = if bytes >= STREAMS_FROM { STREAMS } else { 1 };
+        if streams > 1 && !connections_open {
+            // Opens the connections the split transfers share, untimed, so no transfer counts
+            // their setup. If Cloudflare refuses the warmup (403), fall back to one stream
+            // instead of discarding what was already measured.
+            match transfer(agent, Phase::Download, 0, &[], streams) {
+                Ok(_) => connections_open = true,
+                Err(why) if why.starts_with(cloudflare::REFUSED) => streams = 1,
+                Err(why) => return Err(why),
+            }
+        }
         let body = match phase {
             // The character 0 over and over, the text Cloudflare's page sends.
             Phase::Upload => vec![b'0'; bytes / streams],
             _ => Vec::new(),
         };
-        if streams > 1 && !connections_open {
-            // Opens the connections the split transfers share, untimed, so no transfer counts
-            // their setup.
-            transfer(agent, Phase::Download, 0, &[], streams)?;
-            connections_open = true;
-        }
         let mut quickest = Duration::MAX;
         for _ in 0..times {
             let took = match transfer(agent, phase, bytes / streams, &body, streams) {

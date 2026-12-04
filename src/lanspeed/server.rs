@@ -7,6 +7,8 @@ use super::runs::Lines;
 use super::transfer;
 use super::wire::{self, DATAGRAM, Datagram, Direction, Protocol, Report, Test};
 use std::collections::HashMap;
+use std::hash::{BuildHasher, Hasher, RandomState};
+use std::io::Read;
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -125,9 +127,49 @@ pub fn serve(port: u16) -> anyhow::Result<Receiver<Event>> {
     Ok(rx)
 }
 
+/// Maximum length of an opening control/data line before rejecting a peer.
+const MAX_LINE: usize = 512;
+
+/// Releases the server's busy flag and pending stream slot even if a test unwinds.
+struct Active<'a> {
+    pending: &'a Pending,
+    busy: &'a AtomicBool,
+    token: String,
+}
+
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.pending.lock() {
+            map.remove(&self.token);
+        }
+        self.busy.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Reads the first newline-terminated line byte by byte so no upload payload after `\n` is ever
+/// buffered and lost when handing a data stream off to `receive_tcp`.
+fn read_opening_line(stream: &mut TcpStream) -> Result<String, String> {
+    let mut bytes = Vec::with_capacity(64);
+    let mut byte = [0u8; 1];
+    loop {
+        match stream.read(&mut byte) {
+            Ok(0) => return Err("the other end hung up".to_string()),
+            Ok(_) if byte[0] == b'\n' => break,
+            Ok(_) => {
+                if bytes.len() >= MAX_LINE {
+                    return Err("opening line too long".to_string());
+                }
+                bytes.push(byte[0]);
+            }
+            Err(error) => return Err(format!("the other end went quiet: {error}")),
+        }
+    }
+    Ok(String::from_utf8_lossy(&bytes).trim_end().to_string())
+}
+
 /// One connection: a hello starts a test; a data line joins one.
 fn answer(
-    stream: TcpStream,
+    mut stream: TcpStream,
     pending: &Pending,
     busy: &AtomicBool,
     udp: &Arc<UdpSocket>,
@@ -137,22 +179,20 @@ fn answer(
         return;
     };
     let _ = stream.set_read_timeout(Some(SETUP));
-    let mut control = Lines::new(stream);
-    let Ok(line) = control.hear() else {
+    let Ok(line) = read_opening_line(&mut stream) else {
         return;
     };
     let (word, fields) = wire::fields(&line);
     if word == wire::DATA {
-        let token = fields
-            .iter()
-            .find(|(key, _)| *key == "token")
-            .map(|(_, token)| *token)
-            .unwrap_or_default();
+        let token = wire::field(&fields, "token").unwrap_or_default();
+        // Clear SETUP timeout so data streams aren't cut short by a brief stall.
+        let _ = stream.set_read_timeout(None);
         if let Some(streams) = pending.lock().expect("pending tests").get(token) {
-            let _ = streams.send(control.into_inner());
+            let _ = streams.send(stream);
         }
         return;
     }
+    let mut control = Lines::new(stream);
     let test = match Test::from_hello(&line) {
         Ok(test) => test,
         Err(why) => {
@@ -164,12 +204,17 @@ fn answer(
         let _ = control.say(wire::BUSY);
         return;
     }
-    let token = format!("{:x}", Instant::now().elapsed().as_nanos() ^ rand());
+    let token = format!("{:x}", RandomState::new().build_hasher().finish());
     let (streams, rx) = channel();
     pending
         .lock()
         .expect("pending tests")
         .insert(token.clone(), streams);
+    let _guard = Active {
+        pending,
+        busy,
+        token: token.clone(),
+    };
     let _ = tx.send(Event::Started {
         time: chrono::Local::now().format("%H:%M:%S").to_string(),
         from: from.ip(),
@@ -178,8 +223,7 @@ fn answer(
     let outcome = control
         .say(&format!("{} token={token}", wire::OK))
         .and_then(|()| run(&test, &token, &mut control, rx, udp, tx));
-    pending.lock().expect("pending tests").remove(&token);
-    busy.store(false, Ordering::SeqCst);
+    drop(_guard);
     let _ = tx.send(match outcome {
         Ok(total) => Event::Finished(total),
         Err(why) => {
@@ -227,6 +271,7 @@ fn run(
                 Direction::Upload => received(control, interval, |report| {
                     transfer::receive_udp(
                         &[Arc::clone(udp)],
+                        Some(&clients),
                         test.streams,
                         test.seconds,
                         test.interval,
@@ -270,12 +315,12 @@ fn hellos(udp: &UdpSocket, token: &str, streams: usize) -> Result<Vec<SocketAddr
     let mut clients = Vec::new();
     let mut buffer = vec![0u8; DATAGRAM + 64];
     let deadline = Instant::now() + SETUP;
-    udp.set_read_timeout(Some(SETUP))
-        .map_err(|e| e.to_string())?;
     while clients.len() < streams {
-        if Instant::now() > deadline {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
             return Err("the client's UDP streams never arrived".to_string());
-        }
+        };
+        udp.set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .map_err(|e| e.to_string())?;
         let Ok((got, from)) = udp.recv_from(&mut buffer) else {
             continue;
         };
@@ -287,16 +332,6 @@ fn hellos(udp: &UdpSocket, token: &str, streams: usize) -> Result<Vec<SocketAddr
         }
     }
     Ok(clients)
-}
-
-/// A number no two tests share, with no crate: the address of a fresh allocation mixed with the
-/// clock. Tokens only tell one test's streams from another's on the same server.
-fn rand() -> u128 {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
-    let fresh = Box::new(0u8);
-    now ^ ((&*fresh as *const u8 as usize as u128) << 32)
 }
 
 #[cfg(test)]

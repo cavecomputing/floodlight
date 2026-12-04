@@ -18,6 +18,7 @@ pub mod watch;
 
 use crate::brand;
 use crate::scan::hosts::Vendor;
+use crate::scan::mdns::{GROUP as MDNS, ptr_question};
 use ipnet::Ipv4Net;
 use playing::Playing;
 use std::collections::BTreeSet;
@@ -29,7 +30,6 @@ use topology::{Member, element, read_groups};
 use ureq::Agent;
 
 const SSDP: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(239, 255, 255, 250), 1900);
-const MDNS: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353);
 /// The port every speaker serves its descriptions and UPnP services on.
 const PORT: u16 = 1400;
 const SEARCH: &str = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n\
@@ -86,7 +86,12 @@ pub struct Survey {
 
 impl Survey {
     pub fn groups(&self) -> usize {
-        let names: BTreeSet<&str> = self.speakers.iter().map(|s| s.group.as_str()).collect();
+        let names: BTreeSet<&str> = self
+            .speakers
+            .iter()
+            .map(|s| s.group.as_str())
+            .filter(|group| !group.is_empty())
+            .collect();
         names.len()
     }
 }
@@ -249,7 +254,7 @@ fn discover(listen: Duration) -> anyhow::Result<(BTreeSet<Ipv4Addr>, BTreeSet<Ip
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
     let ask = || -> std::io::Result<()> {
         socket.send_to(SEARCH.as_bytes(), SSDP)?;
-        socket.send_to(&question(&["_sonos", "_tcp", "local"]), MDNS)?;
+        socket.send_to(&ptr_question(&["_sonos", "_tcp", "local"]), MDNS)?;
         Ok(())
     };
     ask()?;
@@ -258,12 +263,16 @@ fn discover(listen: Duration) -> anyhow::Result<(BTreeSet<Ipv4Addr>, BTreeSet<Ip
     let mut ssdp = BTreeSet::new();
     let mut mdns = BTreeSet::new();
     let mut buffer = [0; 9000];
-    while let Some(left) = listen.checked_sub(started.elapsed()) {
-        if !resent && started.elapsed() >= listen / 2 {
+    loop {
+        let elapsed = started.elapsed();
+        let Some(left) = listen.checked_sub(elapsed) else {
+            break;
+        };
+        if !resent && elapsed >= listen / 2 {
             ask()?;
             resent = true;
         }
-        let until_resend = (listen / 2).saturating_sub(started.elapsed());
+        let until_resend = (listen / 2).saturating_sub(elapsed);
         let wait = if resent { left } else { left.min(until_resend) };
         socket.set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
         let (length, from) = match socket.recv_from(&mut buffer) {
@@ -294,17 +303,6 @@ fn discover(listen: Duration) -> anyhow::Result<(BTreeSet<Ipv4Addr>, BTreeSet<Ip
         }
     }
     Ok((ssdp, mdns))
-}
-
-/// A PTR question for `labels`, asking for the answer back to this socket (the class's top bit).
-fn question(labels: &[&str]) -> Vec<u8> {
-    let mut packet = vec![0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-    for label in labels {
-        packet.push(label.len() as u8);
-        packet.extend_from_slice(label.as_bytes());
-    }
-    packet.extend_from_slice(&[0, 0, 12, 0x80, 1]);
-    packet
 }
 
 /// Whether an mDNS packet names the Sonos service anywhere: its description is fetched next, which
@@ -444,9 +442,11 @@ pub mod tests {
 
     #[test]
     fn asks_mdns_for_the_service() {
-        let packet = question(&["_sonos", "_tcp", "local"]);
+        let packet = ptr_question(&["_sonos", "_tcp", "local"]);
         assert!(packet.ends_with(b"\x06_sonos\x04_tcp\x05local\x00\x00\x0c\x80\x01"));
         assert!(mentions_sonos(&packet));
-        assert!(!mentions_sonos(&question(&["_airplay", "_tcp", "local"])));
+        assert!(!mentions_sonos(&ptr_question(&[
+            "_airplay", "_tcp", "local"
+        ])));
     }
 }

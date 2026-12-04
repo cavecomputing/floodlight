@@ -80,21 +80,15 @@ pub fn tidy(name: &str) -> String {
         "co.",
         "co",
     ];
-    let mut name = name.trim().to_string();
-    loop {
-        let lower = name.to_lowercase();
-        let Some(cut) = TAILS
-            .iter()
-            .filter(|tail| lower.ends_with(*tail))
-            .map(|tail| name.len() - tail.len())
-            .find(|cut| name[..*cut].ends_with([' ', ',', '.']))
-        else {
-            break;
-        };
-        name.truncate(cut);
-        name = name.trim_end_matches([' ', ',', '.']).to_string();
+    let mut name = name.trim();
+    while let Some(cut) = TAILS.iter().find_map(|tail| {
+        let cut = name.len().checked_sub(tail.len())?;
+        let (head, end) = name.split_at_checked(cut)?;
+        (end.eq_ignore_ascii_case(tail) && head.ends_with([' ', ',', '.'])).then_some(cut)
+    }) {
+        name = name[..cut].trim_end_matches([' ', ',', '.']);
     }
-    name
+    name.to_string()
 }
 
 #[cfg(test)]

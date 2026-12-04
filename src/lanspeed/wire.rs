@@ -73,13 +73,8 @@ impl Test {
         if word != "hello" {
             return Err(format!("expected a hello, got {word:?}"));
         }
-        let field = |key: &str| {
-            fields
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map(|(_, v)| *v)
-                .ok_or_else(|| format!("the hello has no {key}"))
-        };
+        let field =
+            |key: &str| field(&fields, key).ok_or_else(|| format!("the hello has no {key}"));
         let version: u32 = parse(field("version")?)?;
         if version != VERSION {
             return Err(format!(
@@ -97,14 +92,24 @@ impl Test {
             other => return Err(format!("unknown direction {other}")),
         };
         let seconds: f32 = parse(field("seconds")?)?;
+        if !seconds.is_finite() || !(0.1..=3600.0).contains(&seconds) {
+            return Err("seconds must be 0.1 to 3600".to_string());
+        }
         let interval_ms: u64 = parse(field("interval_ms")?)?;
+        if interval_ms > 3_600_000 {
+            return Err("interval_ms must be 3600000 or less".to_string());
+        }
+        let mbps: f32 = parse(field("mbps")?)?;
+        if !mbps.is_finite() || mbps < 0.0 {
+            return Err("mbps must be 0 or more".to_string());
+        }
         let test = Test {
             protocol,
             direction,
             streams: parse(field("streams")?)?,
-            seconds: Duration::from_secs_f32(seconds.max(0.1)),
+            seconds: Duration::from_secs_f32(seconds),
             interval: Duration::from_millis(interval_ms.max(100)),
-            mbps: parse(field("mbps")?)?,
+            mbps,
         };
         if test.streams == 0 || test.streams > 64 {
             return Err("streams must be 1 to 64".to_string());
@@ -179,13 +184,8 @@ impl Report {
             "total" => true,
             other => return Err(format!("expected a report, got {other:?}")),
         };
-        let field = |key: &str| {
-            fields
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map(|(_, v)| *v)
-                .ok_or_else(|| format!("the report has no {key}"))
-        };
+        let field =
+            |key: &str| field(&fields, key).ok_or_else(|| format!("the report has no {key}"));
         let datagrams = match field("got") {
             Ok(got) => {
                 let jitter_us: u64 = parse(field("jitter_us")?)?;
@@ -197,9 +197,14 @@ impl Report {
             }
             Err(_) => None,
         };
+        let from: f32 = parse(field("from")?)?;
+        let to: f32 = parse(field("to")?)?;
+        if !from.is_finite() || !to.is_finite() || from < 0.0 || to < from {
+            return Err("the report has an invalid interval".to_string());
+        }
         let report = Report {
-            from: parse(field("from")?)?,
-            to: parse(field("to")?)?,
+            from,
+            to,
             bytes: parse(field("bytes")?)?,
             datagrams,
         };
@@ -213,6 +218,14 @@ pub fn fields(line: &str) -> (&str, Vec<(&str, &str)>) {
     let word = words.next().unwrap_or_default();
     let fields = words.filter_map(|pair| pair.split_once('=')).collect();
     (word, fields)
+}
+
+/// The value for `key` in a parsed line's `key=value` pairs.
+pub fn field<'a>(fields: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {
+    fields
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, value)| *value)
 }
 
 fn parse<T: std::str::FromStr>(value: &str) -> Result<T, String> {
@@ -249,6 +262,13 @@ pub enum Datagram<'a> {
 }
 
 impl Datagram<'_> {
+    /// Writes a data packet header into a reusable `DATAGRAM`-byte buffer without allocating.
+    pub fn write_packet(buffer: &mut [u8; DATAGRAM], seq: u32, sent_ns: u64) {
+        buffer[0] = PACKET;
+        buffer[1..5].copy_from_slice(&seq.to_be_bytes());
+        buffer[5..13].copy_from_slice(&sent_ns.to_be_bytes());
+    }
+
     pub fn bytes(&self) -> Vec<u8> {
         match self {
             Datagram::Hello(token) => {
@@ -257,11 +277,9 @@ impl Datagram<'_> {
                 bytes
             }
             Datagram::Packet { seq, sent_ns } => {
-                let mut bytes = vec![0; DATAGRAM];
-                bytes[0] = PACKET;
-                bytes[1..5].copy_from_slice(&seq.to_be_bytes());
-                bytes[5..13].copy_from_slice(&sent_ns.to_be_bytes());
-                bytes
+                let mut bytes = [0u8; DATAGRAM];
+                Datagram::write_packet(&mut bytes, *seq, *sent_ns);
+                bytes.to_vec()
             }
             Datagram::Fin => vec![FIN],
         }
@@ -312,6 +330,10 @@ mod tests {
         assert!(Test::from_hello("data token=1").is_err());
         assert!(Test::from_hello("hello version=9 protocol=tcp").is_err());
         assert!(Test::from_hello(&test().hello().replace("streams=4", "streams=0")).is_err());
+        assert!(Test::from_hello(&test().hello().replace("seconds=10", "seconds=inf")).is_err());
+        assert!(Test::from_hello(&test().hello().replace("seconds=10", "seconds=1e30")).is_err());
+        assert!(Test::from_hello(&test().hello().replace("mbps=100", "mbps=-5")).is_err());
+        assert!(Report::from_line("interval from=NaN to=1.0 bytes=0").is_err());
     }
 
     #[test]

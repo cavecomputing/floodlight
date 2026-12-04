@@ -2,7 +2,6 @@
 //! and what the replies add up to. The screen hears each `Ping` as it comes back.
 
 use super::echo::Pinger;
-use crate::speedtest::runs::jitter;
 use std::net::Ipv4Addr;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
@@ -28,12 +27,10 @@ pub struct Pings {
 }
 
 impl Pings {
-    /// The round trips of the pings that came back, in order.
-    pub fn round_trips(&self) -> Vec<f32> {
+    fn replies(&self) -> impl Iterator<Item = f32> + '_ {
         self.pings
             .iter()
             .filter_map(|ping| ping.reply.as_ref().ok().copied())
-            .collect()
     }
 
     pub fn lost(&self) -> usize {
@@ -49,21 +46,33 @@ impl Pings {
     }
 
     pub fn min(&self) -> Option<f32> {
-        self.round_trips().into_iter().reduce(f32::min)
+        self.replies().reduce(f32::min)
     }
 
     pub fn max(&self) -> Option<f32> {
-        self.round_trips().into_iter().reduce(f32::max)
+        self.replies().reduce(f32::max)
     }
 
     pub fn average(&self) -> Option<f32> {
-        let trips = self.round_trips();
-        (!trips.is_empty()).then(|| trips.iter().sum::<f32>() / trips.len() as f32)
+        let (mut count, mut sum) = (0usize, 0.0f32);
+        for ms in self.replies() {
+            sum += ms;
+            count += 1;
+        }
+        (count > 0).then(|| sum / count as f32)
     }
 
     /// How much one reply's round trip differs from the next, on average.
     pub fn jitter(&self) -> Option<f32> {
-        jitter(&self.round_trips())
+        let mut replies = self.replies();
+        let mut previous = replies.next()?;
+        let (mut count, mut sum) = (0usize, 0.0f32);
+        for ms in replies {
+            sum += (ms - previous).abs();
+            previous = ms;
+            count += 1;
+        }
+        (count > 0).then(|| sum / count as f32)
     }
 }
 
@@ -138,7 +147,7 @@ mod tests {
     #[test]
     fn adds_up_the_replies_and_the_lost() {
         let pings = pings(&[Some(10.0), None, Some(12.0), Some(11.0), None]);
-        assert_eq!(pings.round_trips(), vec![10.0, 12.0, 11.0]);
+        assert_eq!(pings.replies().collect::<Vec<_>>(), vec![10.0, 12.0, 11.0]);
         assert_eq!(pings.lost(), 2);
         assert_eq!(pings.loss(), 40.0);
         assert_eq!(pings.min(), Some(10.0));

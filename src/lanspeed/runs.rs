@@ -5,9 +5,10 @@
 use super::transfer;
 use super::wire::{self, Datagram, Direction, Protocol, Report, Test};
 use crate::speedtest::runs::percentile;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -97,14 +98,17 @@ impl Run {
 
     /// UDP: the share of datagrams lost, both ways together, as a percentage.
     pub fn loss(&self) -> Option<f32> {
-        let counts: Vec<wire::Datagrams> = [self.upload.as_ref(), self.download.as_ref()]
+        let (mut count, mut got, mut lost) = (0u8, 0u64, 0u64);
+        for datagrams in [self.upload.as_ref(), self.download.as_ref()]
             .into_iter()
             .flatten()
             .filter_map(|report| report.datagrams)
-            .collect();
-        let got: u64 = counts.iter().map(|d| d.got).sum();
-        let lost: u64 = counts.iter().map(|d| d.lost).sum();
-        (!counts.is_empty()).then(|| match got + lost {
+        {
+            count += 1;
+            got += datagrams.got;
+            lost += datagrams.lost;
+        }
+        (count > 0).then(|| match got + lost {
             0 => 0.0,
             sent => lost as f32 * 100.0 / sent as f32,
         })
@@ -112,12 +116,16 @@ impl Run {
 
     /// UDP: the jitter, averaged over the directions measured, in ms.
     pub fn jitter(&self) -> Option<f32> {
-        let jitters: Vec<f32> = [self.upload.as_ref(), self.download.as_ref()]
+        let (mut count, mut total) = (0u8, 0.0f32);
+        for jitter_ms in [self.upload.as_ref(), self.download.as_ref()]
             .into_iter()
             .flatten()
             .filter_map(|report| report.datagrams.map(|d| d.jitter_ms))
-            .collect();
-        (!jitters.is_empty()).then(|| jitters.iter().sum::<f32>() / jitters.len() as f32)
+        {
+            count += 1;
+            total += jitter_ms;
+        }
+        (count > 0).then(|| total / count as f32)
     }
 }
 
@@ -215,22 +223,31 @@ pub fn finished(
 fn run_all(settings: &Settings, count: u32, wait: Duration, tx: Sender<Event>) {
     for i in 0..count {
         if i > 0 {
-            let _ = tx.send(Event::Waiting(wait));
+            if tx.send(Event::Waiting(wait)).is_err() {
+                return;
+            }
             std::thread::sleep(wait);
         }
-        let _ = tx.send(Event::Started);
+        if tx.send(Event::Started).is_err() {
+            return;
+        }
         let mut outcome = Ok(());
         for direction in &settings.directions {
-            let _ = tx.send(Event::Phase(*direction));
+            if tx.send(Event::Phase(*direction)).is_err() {
+                return;
+            }
             outcome = transfer(settings, *direction, &tx);
             if outcome.is_err() {
                 break;
             }
         }
-        let _ = tx.send(match outcome {
+        let event = match outcome {
             Ok(()) => Event::Finished,
             Err(why) => Event::Failed(why),
-        });
+        };
+        if tx.send(event).is_err() {
+            return;
+        }
     }
     let _ = tx.send(Event::Done);
 }
@@ -248,10 +265,8 @@ fn transfer(settings: &Settings, direction: Direction, tx: &Sender<Event>) -> Re
     let answer = control.hear()?;
     let (word, fields) = wire::fields(&answer);
     let token = match word {
-        wire::OK => fields
-            .iter()
-            .find(|(key, _)| *key == "token")
-            .map(|(_, token)| token.to_string())
+        wire::OK => wire::field(&fields, "token")
+            .map(str::to_string)
             .ok_or("the server's ok named no token")?,
         wire::BUSY => return Err("the server is busy with another test".to_string()),
         _ => return Err(format!("the server refused: {answer}")),
@@ -279,7 +294,7 @@ fn transfer(settings: &Settings, direction: Direction, tx: &Sender<Event>) -> Re
                 })?,
                 Direction::Download => {
                     let total = transfer::receive_tcp(streams, settings.interval, report)?;
-                    control.reports(|_| {})?;
+                    control.reports(&AtomicBool::new(false), |_| {})?;
                     total
                 }
             }
@@ -313,12 +328,13 @@ fn transfer(settings: &Settings, direction: Direction, tx: &Sender<Event>) -> Re
                 Direction::Download => {
                     let total = transfer::receive_udp(
                         &sockets,
+                        None,
                         settings.streams,
                         settings.seconds,
                         settings.interval,
                         report,
                     )?;
-                    control.reports(|_| {})?;
+                    control.reports(&AtomicBool::new(false), |_| {})?;
                     total
                 }
             }
@@ -335,9 +351,14 @@ fn uploaded(
     report: &(dyn Fn(&Report) + Sync),
     send: impl FnOnce() -> Result<Report, String>,
 ) -> Result<Report, String> {
+    let abort = AtomicBool::new(false);
     let total = std::thread::scope(|scope| {
-        let reports = scope.spawn(|| control.reports(report));
-        send()?;
+        let reports = scope.spawn(|| control.reports(&abort, report));
+        let sent = send();
+        if sent.is_err() {
+            abort.store(true, Ordering::Relaxed);
+        }
+        sent?;
         reports.join().map_err(|_| "the reports' thread died")?
     })?;
     total.ok_or("the server never said what arrived".to_string())
@@ -349,11 +370,11 @@ pub fn resolve(host: &str, port: u16) -> anyhow::Result<SocketAddr> {
     if host.is_empty() {
         anyhow::bail!("--connect needs the host serving, by name or address");
     }
-    let mut addrs = (host, port)
+    let addrs: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
-        .map_err(|e| anyhow::anyhow!("can't find {host}: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("can't find {host}: {e}"))?
+        .collect();
     // IPv4 first, as the rest of the tool speaks it.
-    let addrs: Vec<SocketAddr> = addrs.by_ref().collect();
     addrs
         .iter()
         .find(|addr| addr.is_ipv4())
@@ -382,11 +403,6 @@ impl Lines {
         }
     }
 
-    /// The connection itself, for a data stream that only said which test it joins.
-    pub fn into_inner(self) -> TcpStream {
-        self.reader.into_inner()
-    }
-
     pub fn say(&mut self, line: &str) -> Result<(), String> {
         self.reader
             .get_mut()
@@ -405,16 +421,35 @@ impl Lines {
     }
 
     /// Hears the receiver's reports until `done`, handing each interval on and keeping the
-    /// total. A transfer can run for minutes, so this waits as long as it takes; the other end
-    /// hanging up ends it.
-    fn reports(&mut self, mut each: impl FnMut(&Report)) -> Result<Option<Report>, String> {
+    /// total. Polls with a short timeout so a failed sender can wake and stop it without hanging.
+    fn reports(
+        &mut self,
+        abort: &AtomicBool,
+        mut each: impl FnMut(&Report),
+    ) -> Result<Option<Report>, String> {
         self.reader
             .get_mut()
-            .set_read_timeout(None)
+            .set_read_timeout(Some(Duration::from_millis(500)))
             .map_err(|e| e.to_string())?;
         let mut total = None;
         loop {
-            let line = self.hear()?;
+            if abort.load(Ordering::Relaxed) {
+                return Ok(total);
+            }
+            let mut line = String::new();
+            let line = match self.reader.read_line(&mut line) {
+                Ok(0) => return Err("the other end hung up".to_string()),
+                Ok(_) => line.trim_end().to_string(),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(format!("the other end went quiet: {error}")),
+            };
             if line == wire::DONE {
                 return Ok(total);
             }

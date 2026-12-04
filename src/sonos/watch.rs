@@ -7,18 +7,19 @@ use super::Speaker;
 /// A line a change, each naming the room.
 pub fn changes(before: &[Speaker], after: &[Speaker]) -> Vec<String> {
     // An address heard but in no group list has no id; its address stands in.
-    let key = |speaker: &Speaker| match speaker.uuid.is_empty() {
-        true => speaker.address.to_string(),
-        false => speaker.uuid.clone(),
+    let same = |a: &Speaker, b: &Speaker| match (a.uuid.is_empty(), b.uuid.is_empty()) {
+        (false, false) => a.uuid == b.uuid,
+        (true, true) => a.address == b.address,
+        _ => false,
     };
     let mut changes = Vec::new();
     for old in before {
-        if !after.iter().any(|new| key(new) == key(old)) {
+        if !after.iter().any(|new| same(new, old)) {
             changes.push(format!("{} · gone · was {}", old.room, old.address));
         }
     }
     for new in after {
-        let Some(old) = before.iter().find(|old| key(old) == key(new)) else {
+        let Some(old) = before.iter().find(|old| same(old, new)) else {
             changes.push(format!("{} · new · {}", new.room, new.address));
             continue;
         };
@@ -38,7 +39,11 @@ pub fn changes(before: &[Speaker], after: &[Speaker]) -> Vec<String> {
             changes.push(format!("{room} · {} → {}", old.connection, new.connection));
         }
         if old.group != new.group {
-            changes.push(format!("{room} · now in {}", new.group));
+            let group = match new.group.is_empty() {
+                true => format!("{room} · ungrouped"),
+                false => format!("{room} · now in {}", new.group),
+            };
+            changes.push(group);
         }
     }
     changes

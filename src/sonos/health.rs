@@ -45,10 +45,18 @@ pub fn problems(survey: &Survey) -> Vec<String> {
         ));
     }
     // Software is compared within a generation: S1's last version is meant to differ from S2's.
+    // Speakers that omitted SWGen (commonly bonded satellites) join the lone known generation
+    // when only one generation is present, so a stale satellite still shows up.
+    let solo = match (!s1.is_empty(), !s2.is_empty()) {
+        (true, false) => Some(1),
+        (false, true) => Some(2),
+        _ => None,
+    };
     for generation in [Some(1), Some(2), None] {
         let mut versions: Vec<(&str, BTreeSet<&str>)> = Vec::new();
         for speaker in &survey.speakers {
-            if speaker.generation != generation || !speaker.answers || speaker.version == "—" {
+            let bucket = speaker.generation.or(solo);
+            if bucket != generation || !speaker.answers || speaker.version == "—" {
                 continue;
             }
             match versions.iter_mut().find(|(v, _)| *v == speaker.version) {

@@ -6,9 +6,9 @@
 
 use super::wire::{DATAGRAM, Datagram, Datagrams, Report, Stream};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -39,14 +39,14 @@ pub fn send_tcp(
 ) -> Result<Report, String> {
     let chunk = vec![0u8; CHUNK];
     let start = Instant::now();
-    let tally = Arc::new(Mutex::new(Tally::default()));
+    let bytes = Arc::new(AtomicU64::new(0));
     // Senders still going; the clock ends once none is.
     let open = Arc::new(AtomicUsize::new(streams.len()));
     std::thread::scope(|scope| {
         let threads: Vec<_> = streams
             .into_iter()
             .map(|mut stream| {
-                let (chunk, tally, open) = (&chunk, Arc::clone(&tally), Arc::clone(&open));
+                let (chunk, bytes, open) = (&chunk, Arc::clone(&bytes), Arc::clone(&open));
                 scope.spawn(move || -> Result<(), String> {
                     let outcome = loop {
                         if start.elapsed() >= seconds {
@@ -55,7 +55,7 @@ pub fn send_tcp(
                         if let Err(e) = stream.write_all(chunk) {
                             break Err(e.to_string());
                         }
-                        tally.lock().expect("a sender holds the tally").bytes += CHUNK as u64;
+                        bytes.fetch_add(CHUNK as u64, Ordering::Relaxed);
                     };
                     let _ = stream.shutdown(std::net::Shutdown::Write);
                     open.fetch_sub(1, Ordering::SeqCst);
@@ -63,10 +63,10 @@ pub fn send_tcp(
                 })
             })
             .collect();
-        let total = clock(
-            &tally,
+        let total = clock_bytes(
+            &bytes,
             interval,
-            |_| open.load(Ordering::SeqCst) == 0,
+            || open.load(Ordering::SeqCst) == 0,
             report,
         );
         for thread in threads {
@@ -83,22 +83,23 @@ pub fn receive_tcp(
     interval: Duration,
     report: impl FnMut(&Report),
 ) -> Result<Report, String> {
-    let tally = Arc::new(Mutex::new(Tally::default()));
+    let bytes = Arc::new(AtomicU64::new(0));
     // Readers still going; the clock ends once none is.
     let open = Arc::new(AtomicUsize::new(streams.len()));
     std::thread::scope(|scope| {
         let readers: Vec<_> = streams
             .into_iter()
             .map(|mut stream| {
-                let (tally, open) = (Arc::clone(&tally), Arc::clone(&open));
+                let (bytes, open) = (Arc::clone(&bytes), Arc::clone(&open));
                 scope.spawn(move || -> Result<(), String> {
                     let mut chunk = vec![0u8; CHUNK];
                     let outcome = loop {
                         match stream.read(&mut chunk) {
                             Ok(0) => break Ok(()),
                             Ok(got) => {
-                                tally.lock().expect("a reader holds the tally").bytes += got as u64;
+                                bytes.fetch_add(got as u64, Ordering::Relaxed);
                             }
+                            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                             Err(e) => break Err(e.to_string()),
                         }
                     };
@@ -107,10 +108,10 @@ pub fn receive_tcp(
                 })
             })
             .collect();
-        let total = clock(
-            &tally,
+        let total = clock_bytes(
+            &bytes,
             interval,
-            |_| open.load(Ordering::SeqCst) == 0,
+            || open.load(Ordering::SeqCst) == 0,
             report,
         );
         let mut outcome = Ok(());
@@ -137,16 +138,18 @@ pub fn send_udp(
     // Each stream's share of the rate, in bytes a second; None is unpaced.
     let pace = (mbps > 0.0).then(|| mbps as f64 * 1e6 / 8.0 / streams as f64);
     let start = Instant::now();
-    let tally = Arc::new(Mutex::new(Tally::default()));
+    let bytes = Arc::new(AtomicU64::new(0));
     let open = Arc::new(AtomicUsize::new(sockets.len()));
+    let fin = Datagram::Fin.bytes();
     std::thread::scope(|scope| {
         let threads: Vec<_> = sockets
             .into_iter()
             .map(|(socket, to)| {
-                let (tally, open) = (Arc::clone(&tally), Arc::clone(&open));
+                let (bytes, open, fin) = (Arc::clone(&bytes), Arc::clone(&open), &fin);
                 scope.spawn(move || -> Result<(), String> {
                     let mut seq = 0u32;
                     let mut sent = 0u64;
+                    let mut packet = [0u8; DATAGRAM];
                     let outcome = loop {
                         let elapsed = start.elapsed();
                         if elapsed >= seconds {
@@ -159,30 +162,28 @@ pub fn send_udp(
                             std::thread::sleep(PACE.min(seconds - elapsed));
                             continue;
                         }
-                        let packet = Datagram::Packet {
-                            seq,
-                            sent_ns: elapsed.as_nanos() as u64,
-                        };
-                        if let Err(e) = socket.send_to(&packet.bytes(), to) {
+                        Datagram::write_packet(&mut packet, seq, elapsed.as_nanos() as u64);
+                        if let Err(e) = socket.send_to(&packet, to) {
                             break Err(e.to_string());
                         }
                         seq = seq.wrapping_add(1);
                         sent += DATAGRAM as u64;
-                        tally.lock().expect("a sender holds the tally").bytes += DATAGRAM as u64;
+                        bytes.fetch_add(DATAGRAM as u64, Ordering::Relaxed);
                     };
+                    // Mark sending finished before the FIN tail so its 50 ms doesn't skew duration.
+                    open.fetch_sub(1, Ordering::SeqCst);
                     for _ in 0..FINS {
-                        let _ = socket.send_to(&Datagram::Fin.bytes(), to);
+                        let _ = socket.send_to(fin, to);
                         std::thread::sleep(TICK);
                     }
-                    open.fetch_sub(1, Ordering::SeqCst);
                     outcome
                 })
             })
             .collect();
-        let total = clock(
-            &tally,
+        let total = clock_bytes(
+            &bytes,
             interval,
-            |_| open.load(Ordering::SeqCst) == 0,
+            || open.load(Ordering::SeqCst) == 0,
             report,
         );
         for thread in threads {
@@ -193,16 +194,19 @@ pub fn send_udp(
 }
 
 /// Reads datagrams on every socket, `streams` of them expected, until each stream has said fin
-/// or `seconds` plus a grace period have passed, reporting every `interval`. Datagrams that
-/// aren't a stream's packets (the hellos that set a stream up) count for nothing.
+/// or `seconds` plus a grace period have passed, reporting every `interval`. When `allowed` is
+/// given, datagrams from other addresses are ignored so stale FINs from earlier tests can't cut
+/// this one short.
 pub fn receive_udp(
     sockets: &[Arc<UdpSocket>],
+    allowed: Option<&[SocketAddr]>,
     streams: usize,
     seconds: Duration,
     interval: Duration,
     report: impl FnMut(&Report),
 ) -> Result<Report, String> {
     let tally = Arc::new(Mutex::new(Tally::default()));
+    let fins = Arc::new(AtomicUsize::new(0));
     let stop = Arc::new(AtomicBool::new(false));
     let start = Instant::now();
     for socket in sockets {
@@ -217,19 +221,40 @@ pub fn receive_udp(
             .iter()
             .enumerate()
             .map(|(index, socket)| {
-                let (tally, stop) = (Arc::clone(&tally), Arc::clone(&stop));
+                let (tally, fins, stop) =
+                    (Arc::clone(&tally), Arc::clone(&fins), Arc::clone(&stop));
                 scope.spawn(move || {
                     let mut buffer = vec![0u8; DATAGRAM + 64];
                     while !stop.load(Ordering::Relaxed) {
-                        let Ok((got, from)) = socket.recv_from(&mut buffer) else {
-                            continue;
+                        let (got, from) = match socket.recv_from(&mut buffer) {
+                            Ok(received) => received,
+                            Err(error)
+                                if matches!(
+                                    error.kind(),
+                                    ErrorKind::WouldBlock
+                                        | ErrorKind::TimedOut
+                                        | ErrorKind::Interrupted
+                                        | ErrorKind::ConnectionReset
+                                ) =>
+                            {
+                                continue;
+                            }
+                            Err(_) => break,
                         };
+                        if let Some(allowed) = allowed
+                            && !allowed.contains(&from)
+                        {
+                            continue;
+                        }
                         let mut tally = tally.lock().expect("a reader holds the tally");
                         match Datagram::read(&buffer[..got]) {
                             Some(Datagram::Packet { seq, sent_ns }) => {
                                 tally.packet((index, from), got, seq, sent_ns, start.elapsed());
                             }
-                            Some(Datagram::Fin) => tally.fin((index, from)),
+                            Some(Datagram::Fin) => {
+                                tally.fin((index, from));
+                                fins.store(tally.fins, Ordering::Relaxed);
+                            }
                             _ => {}
                         }
                     }
@@ -237,10 +262,10 @@ pub fn receive_udp(
             })
             .collect();
         let deadline = start + seconds + GRACE;
-        let total = clock(
+        let total = clock_tally(
             &tally,
             interval,
-            |tally| tally.fins >= streams || Instant::now() >= deadline,
+            || fins.load(Ordering::Relaxed) >= streams || Instant::now() >= deadline,
             report,
         );
         stop.store(true, Ordering::Relaxed);
@@ -251,11 +276,52 @@ pub fn receive_udp(
     })
 }
 
-/// Reports the tally every `interval` until `finished` says so, and hands back the total.
-fn clock(
+/// Reports a byte-only counter every `interval` until `finished` says so, and hands back the total.
+fn clock_bytes(
+    bytes: &AtomicU64,
+    interval: Duration,
+    finished: impl Fn() -> bool,
+    mut report: impl FnMut(&Report),
+) -> Report {
+    let start = Instant::now();
+    let mut last = 0u64;
+    let mut from = 0.0;
+    let mut next = start + interval;
+    loop {
+        std::thread::sleep(TICK);
+        let now = Instant::now();
+        let done = finished();
+        if now >= next || done {
+            let current = bytes.load(Ordering::Relaxed);
+            let to = now.duration_since(start).as_secs_f32();
+            if now >= next || current > last || from == 0.0 {
+                report(&Report {
+                    from,
+                    to,
+                    bytes: current - last,
+                    datagrams: None,
+                });
+                last = current;
+                from = to;
+                next += interval;
+            }
+            if done {
+                return Report {
+                    from: 0.0,
+                    to,
+                    bytes: current,
+                    datagrams: None,
+                };
+            }
+        }
+    }
+}
+
+/// Reports the UDP tally every `interval` until `finished` says so, and hands back the total.
+fn clock_tally(
     tally: &Mutex<Tally>,
     interval: Duration,
-    finished: impl Fn(&Tally) -> bool,
+    finished: impl Fn() -> bool,
     mut report: impl FnMut(&Report),
 ) -> Report {
     let start = Instant::now();
@@ -265,18 +331,19 @@ fn clock(
     loop {
         std::thread::sleep(TICK);
         let now = Instant::now();
-        let snapshot = tally.lock().expect("the clock reads the tally").clone();
-        let finished = finished(&snapshot);
-        if now >= next || finished {
+        let done = finished();
+        if now >= next || done {
+            let snapshot = tally.lock().expect("the clock reads the tally").clone();
             let to = now.duration_since(start).as_secs_f32();
-            report(&snapshot.since(&last, from, to));
-            last = snapshot;
-            from = to;
-            next += interval;
-        }
-        if finished {
-            let to = now.duration_since(start).as_secs_f32();
-            return last.since(&Tally::default(), 0.0, to);
+            if now >= next || snapshot.bytes > last.bytes || from == 0.0 {
+                report(&snapshot.since(&last, from, to));
+                last = snapshot.clone();
+                from = to;
+                next += interval;
+            }
+            if done {
+                return snapshot.since(&Tally::default(), 0.0, to);
+            }
         }
     }
 }
@@ -499,6 +566,7 @@ mod tests {
         let started = Instant::now();
         let total = receive_udp(
             &[receiver],
+            None,
             2,
             Duration::from_millis(300),
             Duration::from_millis(100),

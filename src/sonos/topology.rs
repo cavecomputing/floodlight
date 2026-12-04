@@ -117,7 +117,9 @@ pub fn read_groups(state: &str) -> Vec<Member> {
 pub fn connection(tag: &str) -> String {
     let field = |name| attribute(tag, name);
     let channel = |freq: u32| format!("{} · ch {}", Band::of(freq).name(), channels::channel(freq));
-    let freq = field("ChannelFreq").and_then(|freq| freq.parse::<u32>().ok());
+    let freq = field("ChannelFreq")
+        .and_then(|freq| freq.parse::<u32>().ok())
+        .filter(|&freq| freq >= 2412);
     match (
         field("EthLink").as_deref(),
         field("WirelessMode").as_deref(),
@@ -127,17 +129,35 @@ pub fn connection(tag: &str) -> String {
         (_, Some("1"), Some(freq)) => format!("wifi · {}", channel(freq)),
         (_, Some("1"), None) => "wifi".to_string(),
         (Some("0"), Some("0"), Some(freq)) => format!("sonosnet · {}", channel(freq)),
+        (Some("0"), Some("0"), None) => "sonosnet".to_string(),
         // Older firmware sends no EthLink, so a cable and SonosNet look alike.
         (None, Some("0"), _) => "wired or sonosnet".to_string(),
         _ => "—".to_string(),
     }
 }
 
-/// The text of the first `<name>...</name>` in `xml`, unescaped.
+/// The text of the first `<name>...</name>` (with or without attributes on the opening tag) in
+/// `xml`, unescaped.
 pub fn element(xml: &str, name: &str) -> Option<String> {
-    let start = xml.find(&format!("<{name}>"))? + name.len() + 2;
-    let length = xml[start..].find(&format!("</{name}>"))?;
-    Some(unescape(xml[start..start + length].trim()))
+    let needle = format!("<{name}");
+    let mut search = xml;
+    while let Some(at) = search.find(&needle) {
+        let after = &search[at + needle.len()..];
+        let next = after.as_bytes().first()?;
+        if !matches!(next, b'>' | b' ' | b'\t' | b'\r' | b'\n') {
+            search = after;
+            continue;
+        }
+        let close_open = after.find('>')?;
+        if after[..close_open].ends_with('/') {
+            search = &after[close_open + 1..];
+            continue;
+        }
+        let body = &after[close_open + 1..];
+        let length = body.find(&format!("</{name}>"))?;
+        return Some(unescape(body[..length].trim()));
+    }
+    None
 }
 
 /// The value of `name="..."` in a tag, unescaped.
@@ -147,12 +167,14 @@ pub fn attribute(tag: &str, name: &str) -> Option<String> {
     Some(unescape(&tag[start..start + length]))
 }
 
-/// XML's five escapes, `&amp;` last so `&amp;lt;` stays `&lt;`.
+/// XML's named escapes and common apostrophe numeric entities, `&amp;` last so `&amp;lt;` stays `&lt;`.
 fn unescape(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
         .replace("&amp;", "&")
 }
 
@@ -235,6 +257,20 @@ mod tests {
         assert_eq!(members.len(), 1);
         assert_eq!(members[0].room, "Kids & Play");
         assert_eq!(members[0].role, "coordinator");
+        // Opening tags with attributes and numeric apostrophes are read too.
+        assert_eq!(
+            element(r#"<Title lang="en">Don&#39;t Stop</Title>"#, "Title").as_deref(),
+            Some("Don't Stop")
+        );
+        // Zero ChannelFreq never prints "ch 0", and WirelessMode=0 with EthLink=0 says sonosnet.
+        assert_eq!(
+            connection(r#" WirelessMode="1" ChannelFreq="0" EthLink="0""#),
+            "wifi"
+        );
+        assert_eq!(
+            connection(r#" WirelessMode="0" ChannelFreq="0" EthLink="0""#),
+            "sonosnet"
+        );
     }
 
     #[test]

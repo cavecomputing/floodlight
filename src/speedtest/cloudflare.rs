@@ -5,6 +5,7 @@
 use crate::brand;
 use regex::Regex;
 use std::io;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use ureq::http::Response;
 use ureq::{Agent, Body};
@@ -96,30 +97,55 @@ pub fn read_city(json: &str, colo: &str) -> Option<String> {
 
 /// A string field's value in a piece of JSON, like `"city":"Los Angeles"`.
 pub fn field(json: &str, name: &str) -> Option<String> {
-    Regex::new(&format!(r#""{name}"\s*:\s*"([^"]+)""#))
-        .expect("a valid pattern")
-        .captures(json)
-        .map(|found| found[1].to_string())
+    let key = format!("\"{name}\"");
+    let mut rest = json;
+    while let Some(at) = rest.find(&key) {
+        rest = &rest[at + key.len()..];
+        let after_colon = rest.trim_start().strip_prefix(':');
+        let Some(after_colon) = after_colon else {
+            continue;
+        };
+        let Some(after_quote) = after_colon.trim_start().strip_prefix('"') else {
+            continue;
+        };
+        let end = after_quote.find('"')?;
+        let value = &after_quote[..end];
+        if !value.is_empty() {
+            return Some(value.to_string());
+        }
+    }
+    None
 }
 
 /// How long the server says it spent, from its `server-timing` headers: `cfRequestDuration;dur=12.3`
 /// where it gives one, otherwise its parts added up (`cfSpeedEdge;dur=4, cfSpeedWorker;dur=20`),
 /// as Cloudflare's page reads them.
 pub fn read_server_time(header: &str) -> Option<Duration> {
-    let total = |name: &str| -> f64 {
-        Regex::new(&format!(r"(?i)(?:^|,\s*){name};\s*dur=([0-9.]+)"))
-            .expect("a valid pattern")
+    static REQUEST: OnceLock<Regex> = OnceLock::new();
+    static SPEED: OnceLock<Regex> = OnceLock::new();
+    let request_re = REQUEST.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|,\s*)cfReq(?:uest)?Dur(?:ation)?;\s*dur=([0-9.]+)")
+            .expect("the pattern is fixed")
+    });
+    let speed_re = SPEED.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|,\s*)cfSpeed[a-z]*;\s*dur=([0-9.]+)").expect("the pattern is fixed")
+    });
+    let total = |pattern: &Regex| -> f64 {
+        pattern
             .captures_iter(header)
             .filter_map(|found| found[1].parse::<f64>().ok())
+            .filter(|ms| ms.is_finite() && *ms >= 0.0)
             .sum()
     };
-    let request = total("cfReq(?:uest)?Dur(?:ation)?");
+    let request = total(request_re);
     let ms = if request > 0.01 {
         request
     } else {
-        total("cfSpeed[a-z]*")
+        total(speed_re)
     };
-    (ms > 0.01).then(|| Duration::from_secs_f64(ms / 1000.0))
+    (ms > 0.01)
+        .then(|| Duration::try_from_secs_f64(ms / 1000.0).ok())
+        .flatten()
 }
 
 /// Fetches `bytes`, and how long it took: from asking to the last byte, less the server's time.
@@ -139,7 +165,7 @@ pub fn download(agent: &Agent, bytes: usize) -> Result<Duration, String> {
 /// text, both as the page sends them.
 pub fn upload(agent: &Agent, body: &[u8]) -> Result<Duration, String> {
     let url = format!("{HOST}/__up?bytes={}", body.len());
-    let (started, _) = answered(|| {
+    let (started, mut answer) = answered(|| {
         agent
             .post(&url)
             .header("content-type", "text/plain;charset=UTF-8")
@@ -148,7 +174,10 @@ pub fn upload(agent: &Agent, body: &[u8]) -> Result<Duration, String> {
             .header("referer", format!("{HOST}/"))
             .send(body)
     })?;
-    Ok(started.elapsed())
+    let took = started.elapsed();
+    // Drain the short "ok" body so ureq returns the connection to its keep-alive pool.
+    let _ = io::copy(&mut answer.body_mut().as_reader(), &mut io::sink());
+    Ok(took)
 }
 
 /// Makes the request, waiting and asking again when Cloudflare says too many (429), as often as
@@ -187,10 +216,7 @@ fn refusal(answer: &mut Response<Body>) -> String {
             " · cloudflare is limiting tests from this machine and asks it to wait {minutes} min"
         ));
     }
-    let header = |name: &str| -> Option<String> {
-        let value = answer.headers().get(name)?.to_str().ok()?;
-        Some(value.to_string())
-    };
+    let header = |name: &str| answer.headers().get(name).and_then(|v| v.to_str().ok());
     if let Some(action) = header("cf-mitigated") {
         words.push_str(&format!(" · {action}"));
     }
@@ -279,6 +305,11 @@ mod tests {
         assert_eq!(read_server_time("cfL4;desc=\"?proto=TCP\""), None);
         let parts = "cfSpeedEdge;dur=4, cfSpeedWorker;dur=20, cfL4;desc=\"?proto=TCP&rtt=16867\"";
         assert_eq!(read_server_time(parts), Some(Duration::from_millis(24)));
+        // Overflowing numbers from untrusted headers must never panic.
+        assert_eq!(
+            read_server_time("cfRequestDuration;dur=99999999999999999999999999"),
+            None
+        );
     }
 
     #[test]
