@@ -1,4 +1,4 @@
-//! The public addresses, printed to the terminal and left there like `calc`'s rows: the label
+//! The public addresses, printed to the terminal and left there like `cidr`'s rows: the label
 //! muted, the addresses in the address colour, a family that didn't answer saying why. Plain
 //! under `--plain`, a pipe or `NO_COLOR`.
 

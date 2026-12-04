@@ -17,7 +17,7 @@ server answered, how fast and whether authoritatively, and who registered the do
 measures the throughput between two machines on the LAN, iperf-style, one serving and one
 connecting, over TCP or UDP.
 
-Each feature is a mode, typed as a word: `floodlight ping`, `floodlight speedtest`. `floodlight`
+Each feature is a mode, typed as a word: `floodlight ping`, `floodlight speed`. `floodlight`
 on its own lists the modes and the options they share; `floodlight <mode> --help` shows that
 mode's own options.
 
@@ -25,14 +25,14 @@ mode's own options.
 |---|---|
 | [`sweep`](#sweep) | every address on a subnet that answered, with MAC, maker and name |
 | [`wireless`](#wireless) | the WiFi networks heard, their channels and how they overlap |
-| [`speedtest`](#speedtest) | download, upload, latency and jitter, once or `--count` times |
+| [`speed`](#speed) | download, upload, latency and jitter, once or `--count` times |
 | [`ping`](#ping) | up to five hosts pinged over and over: every round trip, the ones lost, min, average, max and jitter |
 | [`trace`](#trace) | the route to a host, hop by hop, round after round: each router's round trips and the share lost, and where loss starts |
 | [`dns`](#dns) | a name's records from the system's name server or any other, timed, authoritative or not, and its whois |
 | [`lanspeed`](#lanspeed) | the throughput between this machine and another on the LAN, iperf-style, over TCP or UDP |
-| [`calc`](#calc) | a subnet worked out: network, broadcast, usable range, host count, mask and wildcard |
+| [`cidr`](#cidr) | a subnet worked out: network, broadcast, usable range, host count, mask and wildcard |
 | [`dhcp`](#dhcp) | every DHCP server handing out addresses here, and what each offers: more than one is a rogue |
-| [`wake`](#wake) | a Wake-on-LAN magic packet to wake a sleeping machine by its MAC |
+| [`wol`](#wol) | a Wake-on-LAN magic packet to wake a sleeping machine by its MAC |
 | [`update`](#update) | replace this binary with the latest release, if there is a newer one |
 
 | Shared option | What it does |
@@ -131,7 +131,7 @@ macOS ties names to). If you said no, allow `Floodlight WiFi` under System Setti
 Security › Location Services. A width the OS doesn't report (nmcli) shows `—` and counts
 as 20 MHz. Recent Windows may refuse to list networks until the terminal has location access.
 
-## speedtest
+## speed
 
 Tests the internet connection against [Cloudflare's speed test](https://speed.cloudflare.com), the
 way its own page does: 20 small requests for latency (the middle one) and jitter (how much one
@@ -150,11 +150,11 @@ ones that never fill the link don't drag it down.
 ```
 
 ```bash
-floodlight speedtest                       # the screen, one run; ^r runs it again
-floodlight speedtest --count 6             # six runs, 5 seconds apart
-floodlight speedtest --count 6 --wait 60   # six runs, a minute apart
-floodlight speedtest --plain               # print each run's row as it ends
-floodlight speedtest --count 3 --report speed.pdf     # write them as a PDF report
+floodlight speed                          # the screen, one run; ^r runs it again
+floodlight speed --count 6                # six runs, 5 seconds apart
+floodlight speed --count 6 --wait 60      # six runs, a minute apart
+floodlight speed --plain                  # print each run's row as it ends
+floodlight speed --count 3 --report speed.pdf        # write them as a PDF report
 ```
 
 With `--count`, the screen also graphs download, upload and latency across the runs, side by side
@@ -194,7 +194,7 @@ floodlight ping 1.1.1.1 --count 20 --plain         # print each ping as it comes
 floodlight ping 1.1.1.1 --count 50 --report ping.pdf     # write them as a PDF report
 ```
 
-`--wait` is in milliseconds here (in seconds for `speedtest`), counted from one reply, or a
+`--wait` is in milliseconds here (in seconds for `speed`), counted from one reply, or a
 reply given up on after 2 seconds, to the next ping. Each round trip is timed to a fraction of a
 millisecond on every OS (Windows' own `ping` only counts whole ones). IPv4 only for now.
 
@@ -311,7 +311,7 @@ protocol. UDP at `--bitrate 0` sends as fast as the machine can, which floods mo
 up as loss; a rate just under what TCP reached is the useful test. The server's port has to be
 open on its firewall, TCP and UDP both.
 
-## calc
+## cidr
 
 Works out a subnet from an address and its prefix or mask, prints it and exits: the network, the
 broadcast, the first and last usable addresses, how many hosts that makes, the netmask, the
@@ -321,11 +321,11 @@ its addresses are usable and it has no broadcast; a /32 is one host. IPv6 works 
 first and last address and how many there are.
 
 ```bash
-floodlight calc 10.0.4.0/22                      # an address and a prefix length
-floodlight calc 192.168.1.50/24                  # any address in the subnet finds its network
-floodlight calc 192.168.1.0 255.255.252.0        # an address and a mask (or 192.168.1.0/255.255.252.0)
-floodlight calc 2001:db8::/48                    # IPv6
-floodlight calc 10.0.4.0/22 --plain              # without colour
+floodlight cidr 10.0.4.0/22                      # an address and a prefix length
+floodlight cidr 192.168.1.50/24                  # any address in the subnet finds its network
+floodlight cidr 192.168.1.0 255.255.252.0        # an address and a mask (or 192.168.1.0/255.255.252.0)
+floodlight cidr 2001:db8::/48                    # IPv6
+floodlight cidr 10.0.4.0/22 --plain              # without colour
 ```
 
 ## dhcp
@@ -350,7 +350,7 @@ Offers come back to UDP port 68, which Linux keeps for root, so on Linux run it 
 allow the binary once with `sudo setcap cap_net_bind_service=+ep "$(command -v floodlight)"`.
 Windows and macOS need nothing.
 
-## wake
+## wol
 
 Wakes a sleeping machine by sending a Wake-on-LAN magic packet to its MAC address, then prints a
 line and exits. The machine's network card has to have Wake-on-LAN turned on (in its BIOS or
@@ -358,10 +358,10 @@ driver settings). Nothing answers a wake packet, so the line says it was sent, n
 machine woke; a `ping` a minute later says that.
 
 ```bash
-floodlight wake aa:bb:cc:dd:ee:ff                 # broadcast to every machine on this network
-floodlight wake AA-BB-CC-DD-EE-FF aabb.ccdd.eeff  # several at once, in any of the usual formats
-floodlight wake aa:bb:cc:dd:ee:ff --broadcast 192.168.1.255   # that subnet's broadcast, when this machine has several networks
-floodlight wake aa:bb:cc:dd:ee:ff --port 7        # another port (9 by default)
+floodlight wol aa:bb:cc:dd:ee:ff                 # broadcast to every machine on this network
+floodlight wol AA-BB-CC-DD-EE-FF aabb.ccdd.eeff  # several at once, in any of the usual formats
+floodlight wol aa:bb:cc:dd:ee:ff --broadcast 192.168.1.255   # that subnet's broadcast, when this machine has several networks
+floodlight wol aa:bb:cc:dd:ee:ff --port 7        # another port (9 by default)
 ```
 
 The packet is a broadcast, so it stays on the network this machine is on unless a router is set
@@ -383,7 +383,7 @@ update. On macOS there is no release to take: build it again with `cargo install
 
 ## --report
 
-Add `--report FILE` to `sweep`, `wireless`, `speedtest`, `ping`, `dns`, `lanspeed` or `dhcp` to run it, write it to `FILE` as
+Add `--report FILE` to `sweep`, `wireless`, `speed`, `ping`, `dns`, `lanspeed` or `dhcp` to run it, write it to `FILE` as
 a PDF, and exit. The report is a Letter page or more, laid out to hand to a client or a manager:
 a header with the date and the key numbers, then the charts and tables.
 

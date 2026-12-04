@@ -6,19 +6,19 @@ The app is **Floodlight**, a terminal tool written in Rust. Each feature is a mo
 sweeps a subnet and shows every address that answered with its MAC, maker and name, under a prompt
 that filters the rows as you type, so a camera or switch you just plugged in is found by the MAC
 on its label (or the other way round). `wireless` lists the WiFi networks in earshot and how
-their channels overlap. `speedtest` measures the internet connection's download, upload, latency
+their channels overlap. `speed` measures the internet connection's download, upload, latency
 and jitter against Cloudflare. `ping` pings up to five hosts (the gateway by default) over and over,
 graphing every round trip and counting the ones lost. `trace` traces the route to a host hop by
 hop, round after round, each hop's round trips and losses, so where loss starts shows. `dns`
 looks a name up like dig, from the
 system's name server or one typed, saying how fast and whether authoritatively, and `--whois` who
 registered it. `lanspeed` measures the throughput between two machines on the LAN, iperf-style:
-`--serve` on one, `--connect` from the other, over TCP or UDP. `calc` works out a subnet's
-network, broadcast, usable range and masks. `wanip` prints the network's public address,
+`--serve` on one, `--connect` from the other, over TCP or UDP. `cidr` works out a subnet's
+network, broadcast, usable range and masks. `wan` prints the network's public address,
 IPv4 and IPv6, with its provider and place. `dhcp` finds every DHCP server on the network by
 broadcasting a discover and listening for offers, so a second (rogue) one shows. `sonos` finds
 the Sonos speakers, how they are grouped, bonded and connected, what each group is playing, and
-what looks wrong with them. `wake` sends a
+what looks wrong with them. `wol` sends a
 Wake-on-LAN packet to a MAC. `update` replaces the binary with the latest GitHub release. Linux
 (the owner's Omarchy/Hyprland machines) comes first, and it also builds and runs on macOS and
 Windows: a change for one OS must leave the others working, Linux above all.
@@ -139,8 +139,8 @@ cargo run -- sweep --filter 3d:57,192.168.1.10-20    # open with that typed at t
 cargo run -- sweep --filter 3d:57 --plain           # print only the matching rows
 cargo run -- wireless                  # the WiFi networks heard here and how their channels overlap
 cargo run -- wireless --plain          # the same as a table on stdout
-cargo run -- speedtest                 # download, upload, latency and jitter against Cloudflare
-cargo run -- speedtest --count 3 --wait 10 --plain    # three runs, 10 s apart, printed
+cargo run -- speed                     # download, upload, latency and jitter against Cloudflare
+cargo run -- speed --count 3 --wait 10 --plain        # three runs, 10 s apart, printed
 cargo run -- ping                      # ping the gateway until you quit (--count 0, the default)
 cargo run -- ping 1.1.1.1 --count 20 --wait 250 --plain    # twenty pings, 250 ms apart, printed
 cargo run -- trace 1.1.1.1 --count 10 --plain                # ten rounds to every hop, then the hops
@@ -148,12 +148,12 @@ cargo run -- dns example.com --type a,mx --server 1.1.1.1    # records, timed, a
 cargo run -- dns example.com --whois --report out.pdf        # with who registered it, as a PDF
 cargo run -- lanspeed --serve                                # wait for a client on port 5201, tcp and udp
 cargo run -- lanspeed --connect 192.168.1.20 --udp --bitrate 500 --streams 4 --time 30 --plain
-cargo run -- calc 192.168.1.0 255.255.252.0                 # the subnet worked out, printed (IPv6 too)
-cargo run -- wanip                                          # the public IPv4 and IPv6 addresses, printed
+cargo run -- cidr 192.168.1.0 255.255.252.0                 # the subnet worked out, printed (IPv6 too)
+cargo run -- wan                                            # the public IPv4 and IPv6 addresses, printed
 sudo target/debug/floodlight dhcp --time 10                 # every DHCP server answering, printed (Linux needs root)
 cargo run -- sonos --report out.pdf                         # the Sonos speakers, their groups and bonds, as a PDF
 cargo run -- sonos --sweep --watch                          # also sweep for silent ones, then a line a change
-cargo run -- wake aa:bb:cc:dd:ee:ff --broadcast 192.168.1.255    # the magic packet, one line, exit
+cargo run -- wol aa:bb:cc:dd:ee:ff --broadcast 192.168.1.255     # the magic packet, one line, exit
 cargo run -- update                                         # the latest release over this binary (here target/debug's)
 cargo run -- sweep --report out.pdf    # one sweep written as a PDF report, then exit (wireless too)
 cargo run -- wireless --report out.pdf --scan-for 20    # scan 20 s before writing (default 10)
@@ -203,7 +203,10 @@ suffix (`v0.2.0-rc.1`) becomes a pre-release.
 
 Each feature is a mode, a clap subcommand typed as a plain word (`floodlight ping`), and the
 command alone prints the help listing them. `floodlight ping --help` shows only that mode's
-options; `--plain` and `--report` are global, shared by every mode. The help's colours are `HELP` in `ui/theme.rs` (clap drops them when piped).
+options; `--plain` and `--report` are global, shared by every mode. Four modes were renamed
+(`speedtest` to `speed`, `calc` to `cidr`, `wanip` to `wan`, `wake` to `wol`); the old words
+still work as hidden clap aliases, and the files keep the old names (`speedtest/`, `calc.rs`,
+`wanip.rs`, `wake.rs`). The help's colours are `HELP` in `ui/theme.rs` (clap drops them when piped).
 
 `sweep`: `floodlight sweep [subnet]` opens the screen, starts the sweep in the
 background, and fills the table as answers come in. Ctrl+R sweeps again.
@@ -222,7 +225,7 @@ meanwhile; `wifi/trend.rs` keeps every access point heard and tracks its signal 
 Tab cycles channel, signal (ranked once when chosen, so rows hold still) and name order;
 Ctrl+R forgets them and starts over. `--plain` prints one scan.
 
-`speedtest`: `floodlight speedtest` opens a screen with a row a run and fills it in as the run
+`speed`: `floodlight speed` opens a screen with a row a run and fills it in as the run
 goes: latency and jitter from 20 empty requests, then Cloudflare's own page's sequence of
 downloads and uploads taking turns as they grow (100 kB up to 250 MB), each direction stopping once
 every request of a size takes over a second, reporting the 90th percentile. From 10 MB up a
@@ -249,7 +252,7 @@ without notice (the server-timing format, the referer), so check its own engine 
 `ping [HOST]...`: pings up to five hosts (names or IPv4 addresses; the gateway from the OS's
 route table when none is given), each on a thread of its own with its own socket, all sending
 their `Ping`s (tagged with the host's index) into one channel, one echo at a time: up to 2 s for the reply, then `--wait`
-**milliseconds** (500 by default; the same flag is seconds for `speedtest`) before the next.
+**milliseconds** (500 by default; the same flag is seconds for `speed`) before the next.
 `--count N` stops after N; 0, the default, pings until you quit, and `--report` (which needs an
 end) takes 10 unless told. No root and no Administrator: Linux and macOS send through an ICMP
 datagram socket (socket2), which Linux allows when `net.ipv4.ping_group_range` covers the user
@@ -297,18 +300,18 @@ carries a sequence number and the sender's clock, so the receiver counts the one
 and the jitter as RTP does (RFC 3550, smoothed by a sixteenth), per stream; `--bitrate` paces the
 sender (0 is unpaced, a flood). The receiving socket's buffer is widened through socket2, since
 the OS's default drops datagrams at a few hundred Mbps. Everything is std sockets and threads,
-timed with `Instant`; `--count` and `--wait` repeat runs like `speedtest`. Checked over loopback
+timed with `Instant`; `--count` and `--wait` repeat runs like `speed`. Checked over loopback
 only, so far.
 
-`calc SUBNET [MASK]`: reads an address with a prefix (`/22`) or a mask (after a slash or a
+`cidr SUBNET [MASK]`: reads an address with a prefix (`/22`) or a mask (after a slash or a
 space), works out the rows in `calc.rs` (u128 sums, so IPv4 and IPv6 share them) and prints them
 like `dns` does (`ui/calc.rs`, through `ui::print_lines`). A /31 has both addresses usable and no
 broadcast (RFC 3021). No network, no screen, no report.
 
-`wanip`: asks Cloudflare's `/cdn-cgi/trace` at 1.1.1.1 for the IPv4 address and at
+`wan`: asks Cloudflare's `/cdn-cgi/trace` at 1.1.1.1 for the IPv4 address and at
 `[2606:4700:4700::1111]` for the IPv6 one (an address literal, so each family is asked over
 itself), falling back to ipify (`api.ipify.org`, `api6.ipify.org`), and the speed test's `/meta`
-for the provider and the city, all at once, 5 s each. Printed like `calc` (`ui/wanip.rs`); a
+for the provider and the city, all at once, 5 s each. Printed like `cidr` (`ui/wanip.rs`); a
 family that didn't answer says `none` and why, and it fails only when neither did. No screen,
 no report.
 
@@ -317,7 +320,7 @@ may hold it), broadcasts a DHCPDISCOVER to 255.255.255.255:67 as a random locall
 MAC with the broadcast flag set (so offers come back broadcast), again halfway through `--time`
 (5 s), and keeps the first DHCPOFFER from each server (option 54, else the sender). The packet is
 built and read by hand in `dhcp.rs`, no crate. Each sender is poked and looked up in the ARP
-table for its MAC and maker. Printed like `calc` (`ui/dhcp.rs`), more than one server in the
+table for its MAC and maker. Printed like `cidr` (`ui/dhcp.rs`), more than one server in the
 warning colour; `--report` writes a section a server. Port 68 is under 1024, so Linux needs root
 or `cap_net_bind_service` (the error says how); Windows and macOS (since 10.14) don't. Checked
 against stand-in servers in the sandbox only, so far.
@@ -357,7 +360,7 @@ has a table a group and an inventory of models and serials. Nothing found prints
 multicast doesn't cross VLANs or guest WiFi. The XML is read by hand, no crate. Checked against
 sample XML and a stand-in speaker in the sandbox only, so far: no real speaker.
 
-`wake MAC...`: reads every MAC first (through `normalize_mac`, so any format the sweep reads),
+`wol MAC...`: reads every MAC first (through `normalize_mac`, so any format the sweep reads),
 then broadcasts each its magic packet (six `0xff` bytes, the MAC sixteen times) over UDP to
 `--broadcast` (255.255.255.255 unless told) on `--port` (9), prints a line a MAC and exits.
 Nothing answers a wake packet, so the line says it was sent, not that the machine woke.

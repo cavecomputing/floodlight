@@ -64,7 +64,8 @@ enum Mode {
         scan_for: u64,
     },
     /// Download, upload, latency and jitter against Cloudflare.
-    Speedtest {
+    #[command(alias = "speedtest")]
+    Speed {
         /// How many times to run it.
         #[arg(long, value_name = "N", default_value_t = 1)]
         count: u32,
@@ -158,14 +159,16 @@ enum Mode {
         whois: bool,
     },
     /// Work out a subnet: network, broadcast, usable range and masks.
-    Calc {
+    #[command(alias = "calc")]
+    Cidr {
         /// Like 10.0.4.0/22, 192.168.1.0/255.255.252.0 or 2001:db8::/48.
         subnet: String,
         /// The mask, if not after a slash, like 255.255.252.0.
         mask: Option<String>,
     },
     /// The network's public IPv4 and IPv6 addresses and provider.
-    Wanip,
+    #[command(alias = "wanip")]
+    Wan,
     /// Find every DHCP server answering here: more than one is trouble.
     Dhcp {
         /// Seconds to listen for offers.
@@ -185,7 +188,8 @@ enum Mode {
         sweep: bool,
     },
     /// Wake a machine by its MAC with a Wake-on-LAN magic packet.
-    Wake {
+    #[command(alias = "wake")]
+    Wol {
         /// Like aa:bb:cc:dd:ee:ff, aabb.ccdd.eeff or aabbccddeeff.
         #[arg(value_name = "MAC", required = true)]
         macs: Vec<String>,
@@ -228,9 +232,9 @@ fn main() -> anyhow::Result<()> {
             }
             ui::wireless::run(&runtime)
         }
-        Mode::Speedtest { count, wait } => {
+        Mode::Speed { count, wait } => {
             if count == 0 {
-                bail!("--count for speedtest is how many runs: 1 or more");
+                bail!("--count for speed is how many runs: 1 or more");
             }
             let wait = Duration::from_secs(wait);
             if let Some(path) = &args.report {
@@ -360,9 +364,9 @@ fn main() -> anyhow::Result<()> {
             ui::dns::print(&lookups, whois.as_ref(), args.plain);
             Ok(())
         }
-        Mode::Calc { subnet, mask } => {
+        Mode::Cidr { subnet, mask } => {
             if args.report.is_some() {
-                bail!("calc has nothing to report: it prints the subnet worked out");
+                bail!("cidr has nothing to report: it prints the subnet worked out");
             }
             let typed = match mask {
                 Some(mask) => format!("{subnet} {mask}"),
@@ -371,9 +375,9 @@ fn main() -> anyhow::Result<()> {
             ui::calc::print(&calc::parse(&typed)?, args.plain);
             Ok(())
         }
-        Mode::Wanip => {
+        Mode::Wan => {
             if args.report.is_some() {
-                bail!("wanip has nothing to report: it prints the public addresses");
+                bail!("wan has nothing to report: it prints the public addresses");
             }
             let wan = wanip::find();
             if let (Err(why), Err(_)) = (&wan.v4, &wan.v6) {
@@ -417,13 +421,13 @@ fn main() -> anyhow::Result<()> {
             ui::sonos::print(&survey, args.plain);
             Ok(())
         }
-        Mode::Wake {
+        Mode::Wol {
             macs,
             broadcast,
             port,
         } => {
             if args.report.is_some() {
-                bail!("wake has nothing to report: it sends a packet and nothing answers");
+                bail!("wol has nothing to report: it sends a packet and nothing answers");
             }
             // Every MAC is read before any is sent, so a typo doesn't leave half of them sent.
             let macs = macs
@@ -533,20 +537,25 @@ mod tests {
         let both = ["lanspeed", "--serve", "--connect", "192.168.1.20"];
         assert!(Args::try_parse_from([brand::BIN].into_iter().chain(both)).is_err());
         assert!(Args::try_parse_from([brand::BIN, "lanspeed", "--serve", "--port", "7"]).is_ok());
-        let wake = ["wake", "aa-bb-cc-dd-ee-ff", "--broadcast", "192.168.1.255"];
-        let args = Args::try_parse_from([brand::BIN].into_iter().chain(wake)).expect("a wake");
+        let wol = ["wol", "aa-bb-cc-dd-ee-ff", "--broadcast", "192.168.1.255"];
+        let args = Args::try_parse_from([brand::BIN].into_iter().chain(wol)).expect("a wol");
         assert!(matches!(
             args.mode,
-            Mode::Wake { ref macs, port: 9, .. } if macs.len() == 1
+            Mode::Wol { ref macs, port: 9, .. } if macs.len() == 1
         ));
         // A MAC is needed, and the broadcast address is an address.
-        assert!(Args::try_parse_from([brand::BIN, "wake"]).is_err());
-        let calc = ["calc", "192.168.1.0", "255.255.252.0"];
-        let args = Args::try_parse_from([brand::BIN].into_iter().chain(calc)).expect("a subnet");
-        assert!(matches!(args.mode, Mode::Calc { mask: Some(_), .. }));
+        assert!(Args::try_parse_from([brand::BIN, "wol"]).is_err());
+        let cidr = ["cidr", "192.168.1.0", "255.255.252.0"];
+        let args = Args::try_parse_from([brand::BIN].into_iter().chain(cidr)).expect("a subnet");
+        assert!(matches!(args.mode, Mode::Cidr { mask: Some(_), .. }));
         assert!(matches!(
-            Args::try_parse_from([brand::BIN, "wanip", "--plain"]).map(|args| args.mode),
-            Ok(Mode::Wanip)
+            Args::try_parse_from([brand::BIN, "wan", "--plain"]).map(|args| args.mode),
+            Ok(Mode::Wan)
+        ));
+        // The old names still work, unlisted.
+        assert!(matches!(
+            Args::try_parse_from([brand::BIN, "wanip"]).map(|args| args.mode),
+            Ok(Mode::Wan)
         ));
         assert!(matches!(
             Args::try_parse_from([brand::BIN, "dhcp", "--time", "3"]).map(|args| args.mode),
@@ -566,7 +575,7 @@ mod tests {
             Args::try_parse_from([brand::BIN, "update"]).map(|args| args.mode),
             Ok(Mode::Update)
         ));
-        let named = ["wake", "aa:bb:cc:dd:ee:ff", "--broadcast", "lan"];
+        let named = ["wol", "aa:bb:cc:dd:ee:ff", "--broadcast", "lan"];
         assert!(Args::try_parse_from([brand::BIN].into_iter().chain(named)).is_err());
     }
 }

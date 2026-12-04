@@ -1,4 +1,4 @@
-//! The DHCP servers heard, printed to the terminal and left there like `calc`'s rows: a `#` line
+//! The DHCP servers heard, printed to the terminal and left there like `cidr`'s rows: a `#` line
 //! saying what was asked, how many answered (in the warning colour when more than one did), then
 //! a block of rows a server. Plain under `--plain`, a pipe or `NO_COLOR`.
 
