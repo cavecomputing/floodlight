@@ -3,7 +3,6 @@
 //! a block of rows a server. Plain under `--plain`, a pipe or `NO_COLOR`.
 
 use crate::dhcp::{Server, Survey};
-use crate::scan::hosts::Vendor;
 use crate::ui::dns::ttl;
 use crate::ui::theme::TERMINAL;
 use ratatui::text::{Line, Span};
@@ -64,7 +63,7 @@ pub fn rows(server: &Server) -> Vec<(&'static str, String)> {
         rows.push(("via", relay.to_string()));
     }
     if let Some(mac) = &server.mac {
-        rows.push(("mac", format!("{mac} · {}", maker(&server.vendor))));
+        rows.push(("mac", format!("{mac} · {}", server.vendor.label())));
     }
     rows.push((
         "answered",
@@ -89,24 +88,15 @@ pub fn rows(server: &Server) -> Vec<(&'static str, String)> {
     rows
 }
 
-/// The maker as the sweep's table writes it.
-pub fn maker(vendor: &Vendor) -> &str {
-    match vendor {
-        Vendor::Known(name) => name,
-        Vendor::Randomized => "randomized",
-        Vendor::Unknown => "—",
-    }
-}
-
 /// A lease in its largest unit, `forever` for the infinite one.
-pub fn lease_words(seconds: u32) -> String {
+fn lease_words(seconds: u32) -> String {
     match seconds {
         u32::MAX => "forever".to_string(),
         seconds => ttl(seconds),
     }
 }
 
-pub fn joined(addresses: &[Ipv4Addr]) -> String {
+fn joined(addresses: &[Ipv4Addr]) -> String {
     let words: Vec<String> = addresses.iter().map(Ipv4Addr::to_string).collect();
     words.join(" · ")
 }

@@ -1,8 +1,8 @@
 //! The LAN speed test as a report: the throughput each way up top, a chart a direction (of the
 //! intervals for one run, of the runs for several), and a table of every run.
 
-use super::sheet::{self, AQUA, COOL, Cell, Column, FG, MUTED, SUBTLE, Sheet};
-use super::speedtest::chart;
+use super::chart::chart;
+use super::sheet::{self, AQUA, COOL, Cell, Column, FG, MUTED, SUBTLE, Sheet, TABLE_MIN};
 use crate::lanspeed::runs::{self, Event, Run, Runs, Settings};
 use crate::lanspeed::wire::{Direction, Protocol, Report};
 use crate::ui::plain;
@@ -38,15 +38,12 @@ pub fn write(path: &Path, settings: Settings, count: u32, wait: Duration) -> any
     {
         anyhow::bail!("no run measured anything, so there is nothing to report");
     }
-    std::fs::write(path, document(&runs, &settings, wait))?;
-    println!("wrote {}", path.display());
-    Ok(())
+    sheet::save(path, document(&runs, &settings, wait))
 }
 
 /// The report's PDF file.
 pub fn document(runs: &Runs, settings: &Settings, wait: Duration) -> Vec<u8> {
-    let (date, time) = sheet::now();
-    let mut sheet = Sheet::new(&date, &time);
+    let mut sheet = Sheet::new();
     let udp = settings.protocol == Protocol::Udp;
     let up = runs.median(Run::upload_mbps);
     let down = runs.median(Run::download_mbps);
@@ -69,18 +66,14 @@ pub fn document(runs: &Runs, settings: &Settings, wait: Duration) -> Vec<u8> {
         if settings.streams == 1 { "" } else { "s" },
         settings.seconds.as_secs_f32()
     );
-    let mut facts = vec![("date", date), ("time", time)];
+    let mut facts = Vec::new();
     if udp {
         let rate = match settings.mbps {
             0.0 => "as fast as it can".to_string(),
             rate => format!("{rate} Mbps"),
         };
         facts.push(("sent at", rate));
-        let jitter = runs.median(Run::jitter);
-        facts.push((
-            "jitter",
-            jitter.map_or("—".to_string(), |ms| format!("{ms:.2} ms")),
-        ));
+        facts.push(("jitter", plain::ms_precise(runs.median(Run::jitter))));
         let loss = runs.median(Run::loss);
         facts.push((
             "lost",
@@ -136,9 +129,7 @@ pub fn document(runs: &Runs, settings: &Settings, wait: Duration) -> Vec<u8> {
             let ink = |words: &str, ink| if words == "—" { SUBTLE } else { ink };
             let up = plain::mbps(run.upload_mbps());
             let down = plain::mbps(run.download_mbps());
-            let jitter = run
-                .jitter()
-                .map_or("—".to_string(), |ms| format!("{ms:.2} ms"));
+            let jitter = plain::ms_precise(run.jitter());
             let lost = run
                 .loss()
                 .map_or("—".to_string(), |share| format!("{share:.1}%"));
@@ -156,7 +147,7 @@ pub fn document(runs: &Runs, settings: &Settings, wait: Duration) -> Vec<u8> {
             ]
         })
         .collect();
-    sheet.heading("Runs", 36.0);
+    sheet.heading("Runs", TABLE_MIN);
     sheet.table(&COLUMNS, &rows);
     sheet.finish()
 }

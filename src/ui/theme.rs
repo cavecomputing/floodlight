@@ -7,24 +7,24 @@ use ratatui::style::{Color, Modifier, Style};
 
 pub struct Roles {
     /// The status bar.
-    pub bg_page: Color,
+    bg_page: Color,
     /// The band under the active row.
-    pub bg_inset: Color,
+    bg_inset: Color,
     /// The line above the status bar.
-    pub border: Color,
-    pub fg: Color,
-    pub fg_muted: Color,
+    border: Color,
+    fg: Color,
+    fg_muted: Color,
     /// `#` comments and placeholders only: below 4.5:1, so never for something to act on.
-    pub fg_subtle: Color,
+    fg_subtle: Color,
     /// Yellow: the prompt, the active row, a match.
-    pub accent_text: Color,
+    accent_text: Color,
     /// Blue: addresses.
-    pub accent_cool: Color,
+    accent_cool: Color,
     /// Warm (magenta on screen): anything that went wrong, always with words.
     /// There is no red.
-    pub accent_warm: Color,
+    accent_warm: Color,
     /// Aqua: a host that answered, a copy that worked.
-    pub accent_aqua: Color,
+    accent_aqua: Color,
 }
 
 /// The screen, in the terminal's own colours: its background and text untouched, so the screen
@@ -60,6 +60,11 @@ pub const HELP: Styles = Styles::styled()
     .context(HelpStyle::new().dimmed());
 
 impl Roles {
+    /// The status bar's background (`bg-page`).
+    pub fn page(&self) -> Style {
+        Style::new().bg(self.bg_page)
+    }
+
     pub fn text(&self) -> Style {
         Style::new().fg(self.fg)
     }

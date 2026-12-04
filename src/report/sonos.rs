@@ -2,7 +2,7 @@
 //! then a table a group headed by what it is playing and an inventory of models and serials, or
 //! the multicast hint when nothing answered.
 
-use super::sheet::{self, COOL, Cell, Column, FG, MUTED, Sheet};
+use super::sheet::{self, COOL, Cell, Column, FG, MUTED, Sheet, TABLE_MIN};
 use crate::sonos::{Survey, health};
 use crate::ui::sonos;
 use std::path::Path;
@@ -26,19 +26,14 @@ const INVENTORY: [Column; 5] = [
 ];
 
 pub fn write(path: &Path, survey: &Survey) -> anyhow::Result<()> {
-    std::fs::write(path, document(survey))?;
-    println!("wrote {}", path.display());
-    Ok(())
+    sheet::save(path, document(survey))
 }
 
 pub fn document(survey: &Survey) -> Vec<u8> {
-    let (date, time) = sheet::now();
-    let mut sheet = Sheet::new(&date, &time);
+    let mut sheet = Sheet::new();
     let verdict = sonos::verdict(survey);
     let problems = health::problems(survey);
     let facts = [
-        ("date", date),
-        ("time", time),
         ("listened", format!("{} s", survey.listened.as_secs())),
         ("speakers", survey.speakers.len().to_string()),
         ("groups", survey.groups().to_string()),
@@ -55,7 +50,7 @@ pub fn document(survey: &Survey) -> Vec<u8> {
         sheet.note("No speaker told its groups, so each stands alone.");
     }
     if !problems.is_empty() {
-        sheet.heading("What looks wrong", 36.0);
+        sheet.heading("What looks wrong", TABLE_MIN);
         for problem in &problems {
             sheet.note(&sentence(problem));
         }
@@ -79,12 +74,15 @@ pub fn document(survey: &Survey) -> Vec<u8> {
             })
             .collect();
         if !group.is_empty() {
-            sheet.heading(&format!("Group {}", sonos::heading(survey, group)), 36.0);
+            sheet.heading(
+                &format!("Group {}", sonos::heading(survey, group)),
+                TABLE_MIN,
+            );
         }
         sheet.table(&MEMBERS, &rows);
     }
     if !survey.speakers.is_empty() {
-        sheet.heading("Inventory", 36.0);
+        sheet.heading("Inventory", TABLE_MIN);
         let rows: Vec<Vec<Cell>> = survey
             .speakers
             .iter()
@@ -106,9 +104,8 @@ pub fn document(survey: &Survey) -> Vec<u8> {
 
 /// `a problem` as a sentence: a capital first letter and a full stop.
 fn sentence(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}.", first.to_uppercase(), chars.as_str()),
-        None => String::new(),
+    match text.is_empty() {
+        true => String::new(),
+        false => format!("{}.", sheet::capitalized(text)),
     }
 }

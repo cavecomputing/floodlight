@@ -16,6 +16,17 @@ pub enum Vendor {
     Randomized,
 }
 
+impl Vendor {
+    /// The maker as tables and reports print it.
+    pub fn label(&self) -> &str {
+        match self {
+            Vendor::Known(name) => name,
+            Vendor::Randomized => "randomized",
+            Vendor::Unknown => "—",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Host {
     pub ip: Ipv4Addr,

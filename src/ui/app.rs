@@ -7,7 +7,7 @@ use crate::os::clipboard;
 use crate::scan::hosts::{Column, Filter, Hit, Host, Hosts, Vendor};
 use crate::scan::subnet::Subnet;
 use crate::scan::sweep::{self, Event};
-use crate::ui::status_bar::{self, Notice};
+use crate::ui::status_bar;
 use crate::ui::theme::{Roles, TERMINAL};
 use crate::ui::{self, INSET, inset};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -31,12 +31,17 @@ const HINTS: [&str; 5] = [
     "^c quit",
 ];
 
+/// A few words about something that just happened, shown in place of the sweep's state.
+struct Notice {
+    text: String,
+    /// Aqua for something that worked, warm (magenta) for something that didn't.
+    ok: bool,
+    until: Instant,
+}
+
 pub fn run(runtime: &Runtime, subnet: Subnet, filter: String) -> anyhow::Result<()> {
     let mut app = App::new(runtime, subnet, filter);
-    let mut terminal = ratatui::init();
-    let outcome = app.show(&mut terminal);
-    ratatui::restore();
-    outcome
+    ui::run_terminal(|terminal| app.show(terminal))
 }
 
 struct App<'a> {
@@ -92,6 +97,10 @@ impl<'a> App<'a> {
     }
 
     fn press(&mut self, key: KeyEvent) {
+        if let Some(by) = ui::step_key(key) {
+            self.step(by);
+            return;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match (key.code, ctrl) {
             (KeyCode::Char('c'), true) | (KeyCode::Char('q'), true) => self.quit = true,
@@ -100,12 +109,6 @@ impl<'a> App<'a> {
             (KeyCode::Enter, _) => self.copy(Column::Ip),
             (KeyCode::Tab, _) => self.copy(Column::Mac),
             (KeyCode::Char('r'), true) => self.sweep_again(),
-            (KeyCode::Up, _) | (KeyCode::Char('p'), true) => self.step(-1),
-            (KeyCode::Down, _) | (KeyCode::Char('n'), true) => self.step(1),
-            (KeyCode::PageUp, _) => self.step(-10),
-            (KeyCode::PageDown, _) => self.step(10),
-            (KeyCode::Home, _) => self.step(i32::MIN / 2),
-            (KeyCode::End, _) => self.step(i32::MAX / 2),
             (KeyCode::Backspace, _) => {
                 let mut filter = self.filter.clone();
                 filter.pop();
@@ -265,29 +268,19 @@ impl<'a> App<'a> {
             } else {
                 roles.warning()
             };
-            return Line::from(vec![
-                Span::styled("● ", tone),
-                Span::styled(notice.text.clone(), tone),
-            ]);
+            return status_bar::line(tone, notice.text.clone(), tone);
         }
         match self.hosts.took {
-            Some(took) => Line::from(vec![
-                Span::styled("● ", roles.good()),
-                Span::styled(
-                    format!("{} up · {:.1}s", self.hosts.rows.len(), took.as_secs_f32()),
-                    roles.muted(),
-                ),
-            ]),
-            None => {
-                let dot = ui::pulse(self.opened, roles);
-                Line::from(vec![
-                    Span::styled("● ", dot),
-                    Span::styled(
-                        format!("sweeping {} of {}", self.hosts.probed, self.hosts.total),
-                        roles.muted(),
-                    ),
-                ])
-            }
+            Some(took) => status_bar::line(
+                roles.good(),
+                format!("{} up · {:.1}s", self.hosts.rows.len(), took.as_secs_f32()),
+                roles.muted(),
+            ),
+            None => status_bar::line(
+                ui::pulse(self.opened, roles),
+                format!("sweeping {} of {}", self.hosts.probed, self.hosts.total),
+                roles.muted(),
+            ),
         }
     }
 
@@ -378,8 +371,7 @@ fn row(host: &Host, hit: Option<Hit>, active: bool, own: bool, roles: &Roles) ->
     };
     let maker = match &host.vendor {
         Vendor::Known(name) => cell(name, roles.muted(), range(Column::Vendor), roles),
-        Vendor::Randomized => Cell::from(Span::styled("randomized", roles.comment())),
-        Vendor::Unknown => dash(roles),
+        other => Cell::from(Span::styled(other.label().to_string(), roles.comment())),
     };
     let name = match &host.name {
         Some(name) => cell(name, roles.muted(), range(Column::Name), roles),

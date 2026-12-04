@@ -26,10 +26,7 @@ pub fn run(target: &Target, count: u32, wait: Duration) -> anyhow::Result<()> {
         headline: plain::trace_headline(target, count, wait),
         opened: Instant::now(),
     };
-    let mut terminal = ratatui::init();
-    let outcome = screen.show(&mut terminal, count, wait);
-    ratatui::restore();
-    outcome
+    ui::run_terminal(|terminal| screen.show(terminal, count, wait))
 }
 
 struct Screen {
@@ -58,20 +55,17 @@ impl Screen {
             }
             terminal.draw(|frame| self.draw(frame))?;
             if let Some(key) = ui::pressed()? {
+                if ui::is_quit(key) {
+                    return Ok(());
+                }
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                match (key.code, ctrl) {
-                    (KeyCode::Char('c'), true) | (KeyCode::Char('q'), true) | (KeyCode::Esc, _) => {
-                        return Ok(());
-                    }
-                    // Forget it and start over; dropping the old receiver stops its echoes.
-                    (KeyCode::Char('r'), true) => {
-                        if let Ok(events) = trace::start(self.trace.ip, count, wait) {
-                            self.events = events;
-                            self.trace = Trace::new(self.trace.ip);
-                            self.done = false;
-                        }
-                    }
-                    _ => {}
+                // Forget it and start over; dropping the old receiver stops its echoes.
+                if (key.code, ctrl) == (KeyCode::Char('r'), true)
+                    && let Ok(events) = trace::start(self.trace.ip, count, wait)
+                {
+                    self.events = events;
+                    self.trace = Trace::new(self.trace.ip);
+                    self.done = false;
                 }
             }
         }
@@ -107,10 +101,7 @@ impl Screen {
                 format!("tracing · round {}", rounds.max(1)),
             ),
         };
-        Line::from(vec![
-            Span::styled("● ", dot),
-            Span::styled(words, roles.muted()),
-        ])
+        status_bar::line(dot, words, roles.muted())
     }
 
     fn draw_table(&self, frame: &mut Frame, area: Rect, roles: &Roles) {

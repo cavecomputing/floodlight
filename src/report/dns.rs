@@ -1,7 +1,7 @@
 //! The lookup as a report: the name and how the first answer went up top, then a table of records
 //! for each lookup under whether it was authoritative, and the whois fields.
 
-use super::sheet::{self, COOL, Cell, Column, FG, MUTED, Sheet};
+use super::sheet::{self, COOL, Cell, Column, FG, MUTED, Sheet, TABLE_MIN};
 use crate::dns::lookup::Lookup;
 use crate::dns::whois::Whois;
 use crate::ui::dns;
@@ -22,14 +22,11 @@ pub fn write(
     lookups: &[Lookup],
     whois: Option<&Result<Whois, String>>,
 ) -> anyhow::Result<()> {
-    std::fs::write(path, document(lookups, whois))?;
-    println!("wrote {}", path.display());
-    Ok(())
+    sheet::save(path, document(lookups, whois))
 }
 
 pub fn document(lookups: &[Lookup], whois: Option<&Result<Whois, String>>) -> Vec<u8> {
-    let (date, time) = sheet::now();
-    let mut sheet = Sheet::new(&date, &time);
+    let mut sheet = Sheet::new();
     let Some(first) = lookups.first() else {
         return sheet.finish();
     };
@@ -44,8 +41,6 @@ pub fn document(lookups: &[Lookup], whois: Option<&Result<Whois, String>>) -> Ve
         .collect();
     kinds.dedup();
     let facts = [
-        ("date", date),
-        ("time", time),
         ("type", kinds.join(", ")),
         ("over", if first.tcp { "TCP" } else { "UDP" }.to_string()),
         (
@@ -59,7 +54,7 @@ pub fn document(lookups: &[Lookup], whois: Option<&Result<Whois, String>>) -> Ve
     for lookup in lookups {
         let (verdict, _) = dns::verdict(lookup);
         let title = format!("{} from {} · {verdict}", lookup.kind, lookup.server.label());
-        sheet.heading(&title, 36.0);
+        sheet.heading(&title, TABLE_MIN);
         let (answers, authorities) = match &lookup.reply {
             Ok(reply) => (&reply.answers[..], &reply.authorities[..]),
             Err(_) => (&[][..], &[][..]),
@@ -88,7 +83,7 @@ pub fn document(lookups: &[Lookup], whois: Option<&Result<Whois, String>>) -> Ve
 
     match whois {
         Some(Ok(whois)) => {
-            sheet.heading(&format!("Whois · {}", whois.servers.join(" · ")), 36.0);
+            sheet.heading(&format!("Whois · {}", whois.servers.join(" · ")), TABLE_MIN);
             let rows: Vec<Vec<Cell>> = match whois.fields.is_empty() {
                 true => whois
                     .text
@@ -113,7 +108,7 @@ pub fn document(lookups: &[Lookup], whois: Option<&Result<Whois, String>>) -> Ve
             sheet.table(&FIELDS, &rows);
         }
         Some(Err(why)) => {
-            sheet.heading("Whois", 36.0);
+            sheet.heading("Whois", TABLE_MIN);
             sheet.table(
                 &FIELDS,
                 &[vec![(String::new(), MUTED), (format!("failed: {why}"), FG)]],

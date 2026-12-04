@@ -7,7 +7,7 @@ use crate::lanspeed::wire::{Direction, Protocol, Report};
 use crate::ping::pings::{self, Ping, Pings};
 use crate::ping::target::Target;
 use crate::ping::trace::{self, Hop, Trace};
-use crate::scan::hosts::{Filter, Host, Vendor};
+use crate::scan::hosts::{Filter, Host};
 use crate::scan::subnet::Subnet;
 use crate::scan::sweep;
 use crate::speedtest::runs::{self, Run};
@@ -54,11 +54,7 @@ pub fn run(runtime: &Runtime, subnet: Subnet, filter: &str) -> anyhow::Result<()
 
 /// A host's address, MAC, maker, name and ping as the printed tables write them.
 pub fn host_words(host: &Host, own: Option<Ipv4Addr>) -> [String; 5] {
-    let vendor = match &host.vendor {
-        Vendor::Known(name) => name.as_str(),
-        Vendor::Randomized => "randomized",
-        Vendor::Unknown => "—",
-    };
+    let vendor = host.vendor.label();
     let name = match &host.name {
         Some(name) => name.as_str(),
         None if own == Some(host.ip) => "this machine",
@@ -153,7 +149,7 @@ pub fn run_words(run: &Run) -> [String; 6] {
 /// Prints a row an interval as the data arrives, and each transfer's total as a `#` line.
 pub fn lanspeed(settings: Settings, count: u32, wait: Duration) -> anyhow::Result<()> {
     println!("# {}", lanspeed_headline(&settings, count));
-    let udp = settings.protocol == crate::lanspeed::wire::Protocol::Udp;
+    let udp = settings.protocol == Protocol::Udp;
     let titles = ["interval", "way", "bitrate", "transfer", "jitter", "lost"];
     let shown = if udp { 6 } else { 4 };
     println!("{}", lanspeed_line(&titles[..shown]));
@@ -273,7 +269,7 @@ pub fn lanspeed_headline(settings: &Settings, count: u32) -> String {
         settings.streams,
         if settings.streams == 1 { "" } else { "s" }
     );
-    if settings.protocol == crate::lanspeed::wire::Protocol::Udp {
+    if settings.protocol == Protocol::Udp {
         match settings.mbps {
             0.0 => words.push_str(" · as fast as it can"),
             mbps => words.push_str(&format!(" · {mbps} Mbps")),
@@ -340,8 +336,13 @@ pub fn ms(value: Option<f32>) -> String {
     value.map_or("—".to_string(), |ms| format!("{ms:.1} ms"))
 }
 
+/// `1.25 ms`, or `—` for a time not measured (two decimal places, for pings and UDP jitter).
+pub fn ms_precise(value: Option<f32>) -> String {
+    value.map_or("—".to_string(), |ms| format!("{ms:.2} ms"))
+}
+
 /// `1.2 GB`, `117.0 MB`, `350 kB`: the bytes moved.
-pub fn bytes_words(bytes: u64) -> String {
+fn bytes_words(bytes: u64) -> String {
     match bytes {
         0..1_000_000 => format!("{:.0} kB", bytes as f64 / 1e3),
         1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
@@ -387,7 +388,7 @@ pub fn ping_headline(targets: &[Target], count: u32, wait: Duration) -> String {
 }
 
 /// Each host's label, padded to the longest so the columns after it line up.
-pub fn ping_labels(targets: &[Target]) -> Vec<String> {
+fn ping_labels(targets: &[Target]) -> Vec<String> {
     let labels: Vec<String> = targets.iter().map(Target::label).collect();
     let width = labels.iter().map(|label| label.chars().count()).max();
     labels
@@ -397,7 +398,7 @@ pub fn ping_labels(targets: &[Target]) -> Vec<String> {
 }
 
 /// Each host's totals, led by its label when there are several.
-pub fn ping_totals_lines(targets: &[Target], pings: &[Pings]) -> Vec<String> {
+fn ping_totals_lines(targets: &[Target], pings: &[Pings]) -> Vec<String> {
     let labels = ping_labels(targets);
     labels
         .iter()
@@ -420,7 +421,7 @@ pub fn ping_words(ping: &Ping) -> [String; 3] {
 }
 
 /// `avg 1.10 · min 0.41 · max 3.20 · jitter 0.30 ms · 10 sent · 1 lost (10.0%)`
-pub fn ping_totals(pings: &Pings) -> String {
+fn ping_totals(pings: &Pings) -> String {
     let mut words = String::new();
     if let (Some(min), Some(average), Some(max)) = (pings.min(), pings.average(), pings.max()) {
         words.push_str(&format!("avg {average:.2} · min {min:.2} · max {max:.2}"));

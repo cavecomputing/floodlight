@@ -1,7 +1,7 @@
 //! The DHCP servers heard as a report: how many answered up top, then each server's rows, the
 //! same ones the terminal prints, under its address.
 
-use super::sheet::{self, COOL, Cell, Column, FG, MUTED, Sheet};
+use super::sheet::{self, COOL, Cell, Column, FG, MUTED, Sheet, TABLE_MIN};
 use crate::dhcp::Survey;
 use crate::ui::dhcp;
 use std::path::Path;
@@ -9,18 +9,13 @@ use std::path::Path;
 const FIELDS: [Column; 2] = [Column::text("Field", 0.2), Column::mono("Value", 0.8)];
 
 pub fn write(path: &Path, survey: &Survey) -> anyhow::Result<()> {
-    std::fs::write(path, document(survey))?;
-    println!("wrote {}", path.display());
-    Ok(())
+    sheet::save(path, document(survey))
 }
 
 pub fn document(survey: &Survey) -> Vec<u8> {
-    let (date, time) = sheet::now();
-    let mut sheet = Sheet::new(&date, &time);
+    let mut sheet = Sheet::new();
     let (verdict, _) = dhcp::verdict(survey);
     let facts = [
-        ("date", date),
-        ("time", time),
         ("listened", format!("{} s", survey.listened.as_secs())),
         ("servers", survey.servers.len().to_string()),
     ];
@@ -30,7 +25,7 @@ pub fn document(survey: &Survey) -> Vec<u8> {
         sheet.note(&verdict);
     }
     for server in &survey.servers {
-        sheet.heading(&format!("Server {}", server.address), 36.0);
+        sheet.heading(&format!("Server {}", server.address), TABLE_MIN);
         let rows: Vec<Vec<Cell>> = dhcp::rows(server)
             .into_iter()
             .map(|(label, value)| {

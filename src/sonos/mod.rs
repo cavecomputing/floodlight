@@ -110,7 +110,7 @@ pub fn survey(listen: Duration, sweep: Option<(&Runtime, Ipv4Net)>) -> anyhow::R
             .timeout_global(Some(Duration::from_secs(3)))
             // The speakers are on the LAN: a proxy from the environment would only be in the way.
             .proxy(None)
-            .user_agent(format!("{}/{}", brand::BIN, env!("CARGO_PKG_VERSION")))
+            .user_agent(brand::user_agent())
             .build()
             .into();
         // A speaker of each household tells its groups: ask one, then any heard that it didn't

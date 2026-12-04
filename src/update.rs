@@ -19,7 +19,7 @@ pub fn run() -> anyhow::Result<String> {
     let current = env!("CARGO_PKG_VERSION");
     let agent: Agent = Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(120)))
-        .user_agent(format!("{}/{current}", brand::BIN))
+        .user_agent(brand::user_agent())
         .build()
         .into();
 

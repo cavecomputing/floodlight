@@ -36,10 +36,7 @@ pub fn run(targets: &[Target], count: u32, wait: Duration) -> anyhow::Result<()>
         count,
         opened: Instant::now(),
     };
-    let mut terminal = ratatui::init();
-    let outcome = screen.show(&mut terminal, &ips, wait);
-    ratatui::restore();
-    outcome
+    ui::run_terminal(|terminal| screen.show(terminal, &ips, wait))
 }
 
 struct Screen {
@@ -73,11 +70,11 @@ impl Screen {
             }
             terminal.draw(|frame| self.draw(frame))?;
             if let Some(key) = ui::pressed()? {
+                if ui::is_quit(key) {
+                    return Ok(());
+                }
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 match (key.code, ctrl) {
-                    (KeyCode::Char('c'), true) | (KeyCode::Char('q'), true) | (KeyCode::Esc, _) => {
-                        return Ok(());
-                    }
                     (KeyCode::Up, _) => self.selected = self.selected.saturating_sub(1),
                     (KeyCode::Down, _) if self.selected + 1 < self.targets.len() => {
                         self.selected += 1;
@@ -168,13 +165,12 @@ impl Screen {
             };
             (dot, words, roles.muted())
         };
-        Line::from(vec![Span::styled("● ", dot), Span::styled(words, tone)])
+        status_bar::line(dot, words, tone)
     }
 
     /// A row a host: its dot in its colour and its name, then the average and the rest.
     fn draw_rundown(&self, frame: &mut Frame, area: Rect, roles: &Roles) {
         let several = self.targets.len() > 1;
-        let ms = |value: Option<f32>| value.map_or("—".to_string(), |ms| format!("{ms:.2} ms"));
         let rows: Vec<Row<'static>> = self
             .targets
             .iter()
@@ -205,10 +201,16 @@ impl Screen {
                 };
                 Row::new(vec![
                     Cell::from(host),
-                    Cell::from(Span::styled(ms(pings.average()), roles.text())),
-                    Cell::from(Span::styled(ms(pings.min()), roles.muted())),
-                    Cell::from(Span::styled(ms(pings.max()), roles.muted())),
-                    Cell::from(Span::styled(ms(pings.jitter()), roles.muted())),
+                    Cell::from(Span::styled(
+                        plain::ms_precise(pings.average()),
+                        roles.text(),
+                    )),
+                    Cell::from(Span::styled(plain::ms_precise(pings.min()), roles.muted())),
+                    Cell::from(Span::styled(plain::ms_precise(pings.max()), roles.muted())),
+                    Cell::from(Span::styled(
+                        plain::ms_precise(pings.jitter()),
+                        roles.muted(),
+                    )),
                     Cell::from(Span::styled(pings.pings.len().to_string(), roles.muted())),
                     Cell::from(lost),
                 ])

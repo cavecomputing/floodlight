@@ -192,24 +192,6 @@ pub fn percentile(values: &[f32], share: f32) -> Option<f32> {
     Some(below + (above - below) * place.fract())
 }
 
-/// The top of a chart's scale: 1, 2 or 5 times a power of ten, at or just above `most`.
-pub fn scale_top(most: f32) -> f32 {
-    if most <= 0.0 {
-        return 1.0;
-    }
-    // Divided below 1 rather than multiplied, so the label reads 0.05 and not 0.049999997.
-    let power = most.log10().floor() as i32;
-    let times_power = |times: f32| match power {
-        0.. => times * 10f32.powi(power),
-        _ => times / 10f32.powi(-power),
-    };
-    [1.0, 2.0, 5.0, 10.0]
-        .into_iter()
-        .map(times_power)
-        .find(|top| *top >= most)
-        .unwrap_or(times_power(10.0))
-}
-
 /// Starts `count` runs, `wait` apart, on a thread of their own, and hands back the stream of
 /// results. The thread ends with the program, so quitting mid-transfer doesn't wait for it.
 pub fn start(count: u32, wait: Duration) -> Receiver<Event> {
@@ -380,18 +362,6 @@ mod tests {
         assert_eq!(percentile(&speeds, 0.9), Some(100.0));
         // An even count's middle is halfway between the two middle values.
         assert_eq!(percentile(&[250.0, 200.0], 0.5), Some(225.0));
-    }
-
-    #[test]
-    fn rounds_the_top_of_a_scale_up() {
-        assert_eq!(scale_top(0.0), 1.0);
-        assert_eq!(scale_top(241.3), 500.0);
-        assert_eq!(scale_top(180.0), 200.0);
-        assert_eq!(scale_top(12.5), 20.0);
-        assert_eq!(scale_top(100.0), 100.0);
-        // Loopback pings: the label has to print as written.
-        assert_eq!(scale_top(0.03).to_string(), "0.05");
-        assert_eq!(scale_top(0.004).to_string(), "0.005");
     }
 
     #[test]

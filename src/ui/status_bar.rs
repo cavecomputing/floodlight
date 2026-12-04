@@ -9,18 +9,17 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
-use std::time::Instant;
 
-/// A few words about something that just happened, shown in place of the state.
-pub struct Notice {
-    pub text: String,
-    /// Aqua for something that worked, orange for something that didn't.
-    pub ok: bool,
-    pub until: Instant,
+/// A status-bar state or notice line: a coloured dot followed by its words.
+pub fn line(dot: Style, words: impl Into<String>, tone: Style) -> Line<'static> {
+    Line::from(vec![
+        Span::styled("● ", dot),
+        Span::styled(words.into(), tone),
+    ])
 }
 
 pub fn draw(frame: &mut Frame, rule: Rect, bar: Rect, roles: &Roles, left: Line, hints: &[&str]) {
-    let page = Style::new().bg(roles.bg_page);
+    let page = roles.page();
     frame.render_widget(Block::new().style(page), rule);
     frame.render_widget(Block::new().style(page), bar);
     frame.render_widget(

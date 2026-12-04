@@ -19,23 +19,58 @@ pub mod wanip;
 pub mod wireless;
 
 use crate::ui::theme::Roles;
-use ratatui::Frame;
 use ratatui::backend::IntoCrossterm;
-use ratatui::crossterm::event::{self as input, Event as Input, KeyEvent, KeyEventKind};
+use ratatui::crossterm::event::{
+    self as input, Event as Input, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+};
 use ratatui::crossterm::style::StyledContent;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Row, Table};
+use ratatui::{DefaultTerminal, Frame};
 use std::io::IsTerminal;
 use std::time::{Duration, Instant};
 
 /// Columns in from the left edge, like the 16px inset of a desktop panel.
 pub const INSET: u16 = 2;
 /// How often a screen looks for new results and key presses.
-pub const TICK: Duration = Duration::from_millis(50);
+const TICK: Duration = Duration::from_millis(50);
 /// The working dot's pulse, the screen's only looping motion.
 const PULSE: Duration = Duration::from_millis(600);
+
+/// Opens the alternate terminal screen, runs `show`, and always restores the terminal on exit.
+pub fn run_terminal(
+    show: impl FnOnce(&mut DefaultTerminal) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut terminal = ratatui::init();
+    let outcome = show(&mut terminal);
+    ratatui::restore();
+    outcome
+}
+
+/// Whether `key` is the standard screen-quit shortcut (`^c`, `^q` or `esc`).
+pub fn is_quit(key: KeyEvent) -> bool {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    matches!(
+        (key.code, ctrl),
+        (KeyCode::Char('c'), true) | (KeyCode::Char('q'), true) | (KeyCode::Esc, _)
+    )
+}
+
+/// Row movement for a selectable table's navigation keys.
+pub fn step_key(key: KeyEvent) -> Option<i32> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match (key.code, ctrl) {
+        (KeyCode::Up, _) | (KeyCode::Char('p'), true) => Some(-1),
+        (KeyCode::Down, _) | (KeyCode::Char('n'), true) => Some(1),
+        (KeyCode::PageUp, _) => Some(-10),
+        (KeyCode::PageDown, _) => Some(10),
+        (KeyCode::Home, _) => Some(i32::MIN / 2),
+        (KeyCode::End, _) => Some(i32::MAX / 2),
+        _ => None,
+    }
+}
 
 /// The area moved in by `INSET`, where every line of text starts.
 pub fn inset(area: Rect) -> Rect {

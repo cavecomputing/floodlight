@@ -1,6 +1,6 @@
 //! The sweep as a report: the subnet, what answered, and a table of every device.
 
-use super::sheet::{self, AQUA, COOL, Cell, Column, FG, MUTED, SUBTLE, Sheet};
+use super::sheet::{self, AQUA, COOL, Cell, Column, FG, MUTED, SUBTLE, Sheet, TABLE_MIN};
 use crate::scan::hosts::{Filter, Hosts, Vendor};
 use crate::scan::subnet::Subnet;
 use crate::scan::sweep;
@@ -18,15 +18,12 @@ const COLUMNS: [Column; 5] = [
 
 pub fn write(runtime: &Runtime, subnet: Subnet, filter: &str, path: &Path) -> anyhow::Result<()> {
     let hosts = sweep::finished(runtime, subnet.net);
-    std::fs::write(path, document(&hosts, &subnet, filter))?;
-    println!("wrote {}", path.display());
-    Ok(())
+    sheet::save(path, document(&hosts, &subnet, filter))
 }
 
 /// The report's PDF file.
 pub fn document(hosts: &Hosts, subnet: &Subnet, filter: &str) -> Vec<u8> {
-    let (date, time) = sheet::now();
-    let mut sheet = Sheet::new(&date, &time);
+    let mut sheet = Sheet::new();
 
     let mut from = Vec::new();
     if let Some(interface) = &subnet.interface {
@@ -36,8 +33,6 @@ pub fn document(hosts: &Hosts, subnet: &Subnet, filter: &str) -> Vec<u8> {
         from.push(format!("this machine {own}"));
     }
     let mut facts = vec![
-        ("date", date),
-        ("time", time),
         (
             "answered",
             format!("{} of {}", hosts.rows.len(), hosts.total),
@@ -75,7 +70,7 @@ pub fn document(hosts: &Hosts, subnet: &Subnet, filter: &str) -> Vec<u8> {
             ]
         })
         .collect();
-    sheet.heading("Devices", 36.0);
+    sheet.heading("Devices", TABLE_MIN);
     if rows.is_empty() {
         sheet.note(if !kept.is_empty() {
             "Nothing matches."

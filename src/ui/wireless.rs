@@ -39,10 +39,7 @@ pub fn run(runtime: &Runtime) -> anyhow::Result<()> {
         opened: Instant::now(),
         quit: false,
     };
-    let mut terminal = ratatui::init();
-    let outcome = screen.show(&mut terminal);
-    ratatui::restore();
-    outcome
+    ui::run_terminal(|terminal| screen.show(terminal))
 }
 
 /// Starts a survey on the runtime; the answer arrives on the receiver.
@@ -124,19 +121,18 @@ impl Screen<'_> {
     }
 
     fn press(&mut self, key: KeyEvent) {
+        if ui::is_quit(key) {
+            self.quit = true;
+            return;
+        }
+        if let Some(by) = ui::step_key(key) {
+            self.step(by);
+            return;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match (key.code, ctrl) {
-            (KeyCode::Char('c'), true) | (KeyCode::Char('q'), true) | (KeyCode::Esc, _) => {
-                self.quit = true
-            }
             (KeyCode::Char('r'), true) => self.start_over(),
             (KeyCode::Tab, _) => self.sort_next(),
-            (KeyCode::Up, _) | (KeyCode::Char('p'), true) => self.step(-1),
-            (KeyCode::Down, _) | (KeyCode::Char('n'), true) => self.step(1),
-            (KeyCode::PageUp, _) => self.step(-10),
-            (KeyCode::PageDown, _) => self.step(10),
-            (KeyCode::Home, _) => self.step(i32::MIN / 2),
-            (KeyCode::End, _) => self.step(i32::MAX / 2),
             _ => {}
         }
     }
@@ -231,7 +227,7 @@ impl Screen<'_> {
             Some((Err(why), _)) => (roles.warning(), why.clone(), roles.warning()),
             None => (roles.comment(), "scanning".to_string(), roles.muted()),
         };
-        Line::from(vec![Span::styled("● ", dot), Span::styled(words, tone)])
+        status_bar::line(dot, words, tone)
     }
 
     fn draw_table(&mut self, frame: &mut Frame, area: Rect, roles: &Roles) {
@@ -260,7 +256,11 @@ impl Screen<'_> {
         // The bssid goes first when the window is narrow, so the names keep room to be read:
         // with it, 111 columns left seven for the ssid.
         let shown = if area.width < 130 { 7 } else { 8 };
-        let header = Row::new(titles.map(|title| Cell::from(Span::styled(title, roles.comment()))));
+        let header = Row::new(
+            titles[..shown]
+                .iter()
+                .map(|title| Cell::from(Span::styled(*title, roles.comment()))),
+        );
         let table = Table::new(rows, &widths[..shown])
             .header(header)
             .column_spacing(2)

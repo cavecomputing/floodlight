@@ -2,7 +2,9 @@
 //! each band, and a table of every network heard.
 
 use super::pdf::{self, Font};
-use super::sheet::{self, AQUA, BORDER, COOL, Cell, Column, FG, LEFT, MUTED, SUBTLE, Sheet, WIDTH};
+use super::sheet::{
+    self, AQUA, BORDER, COOL, Cell, Column, FG, LEFT, MUTED, SUBTLE, Sheet, TABLE_MIN, WIDTH,
+};
 use crate::ui::plain;
 use crate::wifi::channels::{self, Band};
 use crate::wifi::survey::{self, Network};
@@ -32,21 +34,18 @@ pub fn write(runtime: &Runtime, path: &Path, seconds: u64) -> anyhow::Result<()>
     let networks = runtime
         .block_on(survey::survey_for(Duration::from_secs(seconds)))
         .map_err(anyhow::Error::msg)?;
-    std::fs::write(path, document(&networks))?;
-    println!("wrote {}", path.display());
-    Ok(())
+    sheet::save(path, document(&networks))
 }
 
 /// The report's PDF file.
 pub fn document(networks: &[Network]) -> Vec<u8> {
-    let (date, time) = sheet::now();
-    let mut sheet = Sheet::new(&date, &time);
+    let mut sheet = Sheet::new();
 
     let bands: Vec<Band> = [Band::Ghz2, Band::Ghz5, Band::Ghz6]
         .into_iter()
         .filter(|band| *band != Band::Ghz6 || heard_on(networks, *band))
         .collect();
-    let mut facts = vec![("date", date), ("time", time)];
+    let mut facts = Vec::new();
     for band in &bands {
         let channel = channels::quietest(networks, *band);
         facts.push(("quietest", format!("{channel} on {}", band.name())));
@@ -77,7 +76,7 @@ pub fn document(networks: &[Network]) -> Vec<u8> {
         );
     }
 
-    sheet.heading("Networks", 36.0);
+    sheet.heading("Networks", TABLE_MIN);
     let rows: Vec<Vec<Cell>> = networks
         .iter()
         .map(|network| {

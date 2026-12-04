@@ -26,11 +26,12 @@ impl Font {
     ];
 
     fn resource(self) -> &'static str {
-        Font::ALL
-            .iter()
-            .find(|(font, ..)| *font == self)
-            .map(|(_, resource, _)| *resource)
-            .expect("every font is in ALL")
+        match self {
+            Font::Sans => "F1",
+            Font::SansBold => "F2",
+            Font::Mono => "F3",
+            Font::MonoBold => "F4",
+        }
     }
 }
 

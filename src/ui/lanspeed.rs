@@ -32,10 +32,7 @@ pub fn run(settings: Settings, count: u32, wait: Duration) -> anyhow::Result<()>
         asked: count,
         opened: Instant::now(),
     };
-    let mut terminal = ratatui::init();
-    let outcome = screen.show(&mut terminal, count, wait);
-    ratatui::restore();
-    outcome
+    ui::run_terminal(|terminal| screen.show(terminal, count, wait))
 }
 
 struct Screen {
@@ -61,18 +58,15 @@ impl Screen {
             }
             terminal.draw(|frame| self.draw(frame))?;
             if let Some(key) = ui::pressed()? {
+                if ui::is_quit(key) {
+                    return Ok(());
+                }
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                match (key.code, ctrl) {
-                    (KeyCode::Char('c'), true) | (KeyCode::Char('q'), true) | (KeyCode::Esc, _) => {
-                        return Ok(());
-                    }
-                    // Another round of the same runs, under the ones already measured.
-                    (KeyCode::Char('r'), true) if self.runs.done => {
-                        self.events = runs::start(self.settings.clone(), count, wait);
-                        self.runs.done = false;
-                        self.asked += count;
-                    }
-                    _ => {}
+                // Another round of the same runs, under the ones already measured.
+                if (key.code, ctrl) == (KeyCode::Char('r'), true) && self.runs.done {
+                    self.events = runs::start(self.settings.clone(), count, wait);
+                    self.runs.done = false;
+                    self.asked += count;
                 }
             }
         }
@@ -187,7 +181,7 @@ impl Screen {
             }
             (dot, words, roles.muted())
         };
-        Line::from(vec![Span::styled("● ", dot), Span::styled(words, tone)])
+        status_bar::line(dot, words, tone)
     }
 
     fn draw_table(&self, frame: &mut Frame, area: Rect, roles: &Roles) {
@@ -286,10 +280,7 @@ pub fn serve(port: u16) -> anyhow::Result<()> {
         port,
         opened: Instant::now(),
     };
-    let mut terminal = ratatui::init();
-    let outcome = screen.show(&mut terminal);
-    ratatui::restore();
-    outcome
+    ui::run_terminal(|terminal| screen.show(terminal))
 }
 
 struct Serving {
@@ -307,17 +298,14 @@ impl Serving {
             }
             terminal.draw(|frame| self.draw(frame))?;
             if let Some(key) = ui::pressed()? {
+                if ui::is_quit(key) {
+                    return Ok(());
+                }
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                match (key.code, ctrl) {
-                    (KeyCode::Char('c'), true) | (KeyCode::Char('q'), true) | (KeyCode::Esc, _) => {
-                        return Ok(());
-                    }
-                    // Forget the tests served, but not one under way.
-                    (KeyCode::Char('r'), true) => {
-                        let under_way = self.tests.tests.pop().filter(Served::under_way);
-                        self.tests.tests = under_way.into_iter().collect();
-                    }
-                    _ => {}
+                // Forget the tests served, but not one under way.
+                if (key.code, ctrl) == (KeyCode::Char('r'), true) {
+                    let under_way = self.tests.tests.pop().filter(Served::under_way);
+                    self.tests.tests = under_way.into_iter().collect();
                 }
             }
         }
@@ -426,7 +414,7 @@ impl Serving {
                 roles.muted(),
             ),
         };
-        Line::from(vec![Span::styled("● ", dot), Span::styled(words, tone)])
+        status_bar::line(dot, words, tone)
     }
 
     fn draw_table(&self, frame: &mut Frame, area: Rect, roles: &Roles) {

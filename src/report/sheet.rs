@@ -3,6 +3,7 @@
 //! and tables with a grey header row and striped rows. No name or logo.
 
 use super::pdf::{self, Font, PAGE_HEIGHT, PAGE_WIDTH, Pdf, Rgb};
+use std::path::Path;
 
 /// The paper's colours: near-black text, greys for structure, and one slate blue.
 pub const FG: Rgb = (0x1f, 0x23, 0x28);
@@ -22,14 +23,24 @@ pub const ACCENT: Rgb = (0x2b, 0x5b, 0x84);
 pub const COOL: Rgb = ACCENT;
 /// A host that answered, the network joined, the download.
 pub const AQUA: Rgb = (0x1a, 0x7f, 0x37);
+/// Each host's line on the ping report's chart, in the screen's order: aqua (green on paper),
+/// blue, amber, purple, then the text colour.
+pub const HOST_INKS: [Rgb; 5] = [AQUA, ACCENT, (0x9a, 0x67, 0x00), (0x82, 0x50, 0xdf), FG];
 
 /// Today's date and the time now, in this machine's time zone: `October 27, 2026` and `14:05`.
-pub fn now() -> (String, String) {
+fn now() -> (String, String) {
     let now = chrono::Local::now();
     (
         now.format("%B %-d, %Y").to_string(),
         now.format("%H:%M").to_string(),
     )
+}
+
+/// Writes a finished PDF report and prints where it went.
+pub fn save(path: &Path, pdf: Vec<u8>) -> anyhow::Result<()> {
+    std::fs::write(path, pdf)?;
+    println!("wrote {}", path.display());
+    Ok(())
 }
 
 /// The page margins, and the width between them.
@@ -42,6 +53,8 @@ const HEADER: f32 = 40.0;
 
 const ROW: f32 = 15.0;
 const CELL_PAD: f32 = 7.0;
+/// Minimum space kept under a heading before a table (header row plus one body row).
+pub const TABLE_MIN: f32 = 2.0 * ROW + 6.0;
 
 /// A table column: its heading, its share of the width, and whether it holds addresses or MACs
 /// (set in the monospaced font) or numbers (set to the right).
@@ -85,7 +98,7 @@ pub type Cell = (String, Rgb);
 
 /// `text` with a capital first letter: the reports write their titles, facts and subtitles in
 /// lowercase, as the screen does.
-fn capitalized(text: &str) -> String {
+pub(super) fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -98,6 +111,8 @@ pub struct Sheet {
     pub pdf: Pdf,
     /// How far down the current page the next piece starts.
     pub y: f32,
+    date: String,
+    time: String,
     /// The running header: what kind of report on the left, its title on the right.
     kind: String,
     title: String,
@@ -106,13 +121,17 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    pub fn new(date: &str, time: &str) -> Sheet {
+    pub fn new() -> Sheet {
+        let (date, time) = now();
+        let footer = format!("Generated {date}, {time}");
         let mut sheet = Sheet {
             pdf: Pdf::new(),
             y: 0.0,
+            date,
+            time,
             kind: String::new(),
             title: String::new(),
-            footer: format!("Generated {date}, {time}"),
+            footer,
         };
         sheet.new_page();
         sheet
@@ -143,10 +162,14 @@ impl Sheet {
         let subtitle = pdf::fit(Font::Sans, 10.0, &capitalized(subtitle), WIDTH);
         pdf.text(LEFT, y + 32.0, Font::Sans, 10.0, MUTED, &subtitle);
         let (strip, height) = (y + 44.0, 34.0);
+        let stamp = [("date", self.date.as_str()), ("time", self.time.as_str())];
+        let all_facts = stamp
+            .into_iter()
+            .chain(facts.iter().map(|(label, fact)| (*label, fact.as_str())));
         pdf.clipped((LEFT, strip, WIDTH, height, 3.0), BORDER, |pdf| {
             pdf.rect(LEFT, strip, WIDTH, height, SURFACE);
             let mut column = LEFT + 11.0;
-            for (label, fact) in facts {
+            for (label, fact) in all_facts {
                 let label = capitalized(label);
                 pdf.text(column, strip + 13.0, Font::Sans, 7.5, MUTED, &label);
                 pdf.text(column, strip + 25.0, Font::SansBold, 8.5, FG, fact);

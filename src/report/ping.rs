@@ -2,9 +2,9 @@
 //! their totals (each name in its line's colour), then one chart of every host's round trips. Every
 //! ping is in the chart, so there is no table of them.
 
+use super::chart::shared_chart;
 use super::pdf::Rgb;
-use super::sheet::{self, ACCENT, AQUA, Cell, Column, FG, MUTED, Sheet};
-use super::speedtest::shared_chart;
+use super::sheet::{self, ACCENT, Cell, Column, FG, HOST_INKS, MUTED, Sheet, TABLE_MIN};
 use crate::ping::pings::{self, Pings};
 use crate::ping::target::Target;
 use crate::ui::plain;
@@ -22,10 +22,6 @@ const COLUMNS: [Column; 7] = [
     Column::number("Lost", 0.14),
 ];
 
-/// Each host's line on the chart, in the screen's order: aqua (green on paper), blue, amber,
-/// purple, then the text colour.
-const INKS: [Rgb; 5] = [AQUA, ACCENT, (0x9a, 0x67, 0x00), (0x82, 0x50, 0xdf), FG];
-
 /// Pings each host `count` times, `wait` apart, saying how each ping went, then writes the
 /// report.
 pub fn write(path: &Path, targets: &[Target], count: u32, wait: Duration) -> anyhow::Result<()> {
@@ -36,19 +32,12 @@ pub fn write(path: &Path, targets: &[Target], count: u32, wait: Duration) -> any
         println!("{host} · ping {seq} of {count} · {latency}");
     })
     .map_err(anyhow::Error::msg)?;
-    std::fs::write(path, document(&pings, targets, wait))?;
-    println!("wrote {}", path.display());
-    Ok(())
-}
-
-fn ms(value: Option<f32>) -> String {
-    value.map_or("—".to_string(), |ms| format!("{ms:.2} ms"))
+    sheet::save(path, document(&pings, targets, wait))
 }
 
 /// The report's PDF file: `pings` holds each of the `targets`' pings, in the same order.
 pub fn document(pings: &[Pings], targets: &[Target], wait: Duration) -> Vec<u8> {
-    let (date, time) = sheet::now();
-    let mut sheet = Sheet::new(&date, &time);
+    let mut sheet = Sheet::new();
     let sent: usize = pings.iter().map(|pings| pings.pings.len()).sum();
     let lost: usize = pings.iter().map(Pings::lost).sum();
     let each = pings.first().map_or(0, |pings| pings.pings.len());
@@ -57,23 +46,23 @@ pub fn document(pings: &[Pings], targets: &[Target], wait: Duration) -> Vec<u8> 
     let labels: Vec<String> = targets.iter().map(Target::label).collect();
     match pings {
         [only] => {
-            let title = format!("{} average · {:.1}% lost", ms(only.average()), only.loss());
+            let title = format!(
+                "{} average · {:.1}% lost",
+                plain::ms_precise(only.average()),
+                only.loss()
+            );
             let facts = [
-                ("date", date),
-                ("time", time),
                 ("sent", format!("{each}, {apart}")),
                 ("lost", lost.to_string()),
-                ("min", ms(only.min())),
-                ("max", ms(only.max())),
-                ("jitter", ms(only.jitter())),
+                ("min", plain::ms_precise(only.min())),
+                ("max", plain::ms_precise(only.max())),
+                ("jitter", plain::ms_precise(only.jitter())),
             ];
             sheet.masthead("Ping", &title, &format!("to {}", labels[0]), &facts);
         }
         _ => {
             let title = format!("{} hosts · {lost} of {sent} lost", pings.len());
             let facts = [
-                ("date", date),
-                ("time", time),
                 ("sent", format!("{each} each, {apart}")),
                 ("lost", lost.to_string()),
             ];
@@ -92,17 +81,17 @@ pub fn document(pings: &[Pings], targets: &[Target], wait: Duration) -> Vec<u8> 
                 let lost = format!("{} · {:.1}%", pings.lost(), pings.loss());
                 let ink = if pings.lost() > 0 { FG } else { MUTED };
                 vec![
-                    (label.clone(), INKS[i % INKS.len()]),
-                    (ms(pings.average()), FG),
-                    (ms(pings.min()), MUTED),
-                    (ms(pings.max()), MUTED),
-                    (ms(pings.jitter()), MUTED),
+                    (label.clone(), HOST_INKS[i % HOST_INKS.len()]),
+                    (plain::ms_precise(pings.average()), FG),
+                    (plain::ms_precise(pings.min()), MUTED),
+                    (plain::ms_precise(pings.max()), MUTED),
+                    (plain::ms_precise(pings.jitter()), MUTED),
                     (pings.pings.len().to_string(), MUTED),
                     (lost, ink),
                 ]
             })
             .collect();
-        sheet.heading("Hosts", 36.0);
+        sheet.heading("Hosts", TABLE_MIN);
         sheet.table(&COLUMNS, &rows);
     }
     // One line a host on one chart, numbered along the bottom by the host that sent the most.
@@ -121,7 +110,7 @@ pub fn document(pings: &[Pings], targets: &[Target], wait: Duration) -> Vec<u8> 
             let ink = if targets.len() == 1 {
                 ACCENT
             } else {
-                INKS[i % INKS.len()]
+                HOST_INKS[i % HOST_INKS.len()]
             };
             (round_trips.collect(), ink)
         })

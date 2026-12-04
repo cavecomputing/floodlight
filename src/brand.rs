@@ -18,3 +18,8 @@ pub const WIFI_HELPER: &str = "Floodlight WiFi";
 
 /// The helper app's bundle identifier, which macOS keys the Location permission on.
 pub const WIFI_HELPER_ID: &str = "cavecomputing.floodlight.wifi";
+
+/// The HTTP User-Agent sent to Cloudflare, GitHub, ipify and Sonos.
+pub fn user_agent() -> String {
+    format!("{BIN}/{}", env!("CARGO_PKG_VERSION"))
+}

@@ -34,7 +34,7 @@ pub struct Wan {
 pub fn find() -> Wan {
     let agent: Agent = Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(5)))
-        .user_agent(format!("{}/{}", brand::BIN, env!("CARGO_PKG_VERSION")))
+        .user_agent(brand::user_agent())
         .build()
         .into();
     std::thread::scope(|threads| {

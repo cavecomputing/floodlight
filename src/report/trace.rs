@@ -1,8 +1,8 @@
 //! The trace as a report: how far it got and where the loss starts up top, a row a hop, then charts
 //! of each hop's share lost and average round trip.
 
-use super::sheet::{self, ACCENT, COOL, Cell, Column, FG, MUTED, Sheet};
-use super::speedtest::chart;
+use super::chart::chart;
+use super::sheet::{self, ACCENT, COOL, Cell, Column, FG, MUTED, Sheet, TABLE_MIN};
 use crate::ping::target::Target;
 use crate::ping::trace::{self, Trace};
 use crate::ui::plain;
@@ -24,23 +24,18 @@ const COLUMNS: [Column; 8] = [
 pub fn write(path: &Path, target: &Target, count: u32, wait: Duration) -> anyhow::Result<()> {
     println!("{}", plain::trace_headline(target, count, wait));
     let trace = trace::finished(target.ip, count, wait).map_err(anyhow::Error::msg)?;
-    std::fs::write(path, document(&trace, target, wait))?;
-    println!("wrote {}", path.display());
-    Ok(())
+    sheet::save(path, document(&trace, target, wait))
 }
 
 /// The report's PDF file.
 pub fn document(trace: &Trace, target: &Target, wait: Duration) -> Vec<u8> {
-    let (date, time) = sheet::now();
-    let mut sheet = Sheet::new(&date, &time);
+    let mut sheet = Sheet::new();
     let path = trace.path();
     let host_loss = match (trace.reached(), path.last()) {
         (true, Some(host)) => format!("{:.1}%", host.pings.loss()),
         _ => "—".to_string(),
     };
     let facts = [
-        ("date", date),
-        ("time", time),
         (
             "rounds",
             format!("{}, {} ms apart", trace.rounds(), wait.as_millis()),
@@ -72,7 +67,7 @@ pub fn document(trace: &Trace, target: &Target, wait: Duration) -> Vec<u8> {
                 .collect()
         })
         .collect();
-    sheet.heading("Hops", 36.0);
+    sheet.heading("Hops", TABLE_MIN);
     if path.is_empty() {
         sheet.note("Nothing answered.");
         return sheet.finish();
