@@ -233,10 +233,13 @@ impl<'a> App<'a> {
             Paragraph::new(Line::from(vec![Span::styled("> ", roles.active()), typed])),
             inset(prompt),
         );
-        frame.set_cursor_position(Position::new(
-            prompt.x + INSET + 2 + self.filter.len() as u16,
-            prompt.y,
-        ));
+        if prompt.height > 0 && prompt.width > INSET + 2 {
+            let typed = self.filter.chars().count() as u16;
+            let x = (prompt.x + INSET + 2)
+                .saturating_add(typed)
+                .min(prompt.right().saturating_sub(1));
+            frame.set_cursor_position(Position::new(x, prompt.y));
+        }
 
         self.draw_table(frame, table, roles);
 

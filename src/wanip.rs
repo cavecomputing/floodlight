@@ -38,9 +38,9 @@ pub fn find() -> Wan {
         .build()
         .into();
     std::thread::scope(|threads| {
-        let v4 = threads.spawn(|| address(&agent, &V4));
-        let v6 = threads.spawn(|| address(&agent, &V6));
-        let meta = get(&agent, META).unwrap_or_default();
+        let v4 = threads.spawn(|| address(&agent, &V4, IpAddr::is_ipv4));
+        let v6 = threads.spawn(|| address(&agent, &V6, IpAddr::is_ipv6));
+        let meta = get(&agent, META, Some("https://speed.cloudflare.com/")).unwrap_or_default();
         let field = |name: &str| cloudflare::field(&meta, name);
         let place = match (field("city"), field("country")) {
             (Some(city), Some(country)) => Some(format!("{city} · {country}")),
@@ -55,11 +55,16 @@ pub fn find() -> Wan {
     })
 }
 
-/// The address the first of `urls` to answer saw; the last one's failure if none did.
-fn address(agent: &Agent, urls: &[&str]) -> Result<IpAddr, String> {
+/// The address the first of `urls` to answer saw (matching the expected IP family); the last
+/// one's failure if none did.
+fn address(
+    agent: &Agent,
+    urls: &[&str],
+    matches_family: fn(&IpAddr) -> bool,
+) -> Result<IpAddr, String> {
     let mut why = String::new();
     for url in urls {
-        match get(agent, url).map(|body| read_address(&body)) {
+        match get(agent, url, None).map(|body| read_address(&body).filter(matches_family)) {
             Ok(Some(address)) => return Ok(address),
             Ok(None) => why = format!("{url} answered without an address"),
             Err(error) => why = error,
@@ -68,11 +73,13 @@ fn address(agent: &Agent, urls: &[&str]) -> Result<IpAddr, String> {
     Err(why)
 }
 
-fn get(agent: &Agent, url: &str) -> Result<String, String> {
-    agent
-        .get(url)
+fn get(agent: &Agent, url: &str, referer: Option<&str>) -> Result<String, String> {
+    let mut request = agent.get(url);
+    if let Some(referer) = referer {
         // `/meta` refuses (403) a request that doesn't come from the speed test's page.
-        .header("referer", "https://speed.cloudflare.com/")
+        request = request.header("referer", referer);
+    }
+    request
         .call()
         .and_then(|mut answer| answer.body_mut().read_to_string())
         .map_err(|error| error.to_string())

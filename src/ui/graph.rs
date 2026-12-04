@@ -98,12 +98,12 @@ pub fn graph(
         .find(|every| *every as f32 * apart >= (digits + 4) as f32)
         .expect("a big enough round number");
     for i in 0..points {
-        let number = (skipped + i + 1).to_string();
-        // One at the right edge ends there rather than running off it.
-        let x = column(i).min(area.x + area.width - number.len() as u16);
         // The first point's 1 too, when the next number leaves it room.
         let first = i + skipped == 0 && (every - 1) as f32 * apart >= 4.0;
         if first || (skipped + i + 1).is_multiple_of(every) {
+            let number = (skipped + i + 1).to_string();
+            // One at the right edge ends there rather than running off it.
+            let x = column(i).min(area.x + area.width - number.len() as u16);
             buffer.set_string(x, last + 1, number, roles.comment());
         }
     }
@@ -121,7 +121,12 @@ pub fn graph(
 /// many steps it climbs. The step is 10 while a label every two rows fits, then 20, 50, 100,
 /// 200 and so on.
 fn scale(values: &[Option<f32>], rows: u16) -> (f32, u32) {
-    let high = values.iter().flatten().copied().fold(0.0, f32::max);
+    let high = values
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|value| value.is_finite())
+        .fold(0.0, f32::max);
     let most_steps = ((rows - 1) / 2).max(1) as u32;
     let mut power = 1.0;
     loop {

@@ -100,11 +100,18 @@ fn in_order(networks: &mut [Network]) {
 /// (iwd setups such as Omarchy), after asking iwd for a fresh one. iw's own scan needs root,
 /// but reading the results doesn't.
 async fn linux() -> Result<Vec<Network>, String> {
-    // Ask for a fresh scan first; NetworkManager refuses one too soon after the last, which is fine.
-    let _ = output("nmcli", &["device", "wifi", "rescan"]).await;
-    let fields = "IN-USE,BSSID,SSID,FREQ,SIGNAL";
-    if let Some(text) = output("nmcli", &["-t", "-f", fields, "device", "wifi", "list"]).await {
-        return Ok(parse_nmcli(&text));
+    // Ask for a fresh scan first; NetworkManager refuses one too soon after the last, which is
+    // fine, while NotFound means nmcli isn't installed at all.
+    let rescan = tokio::process::Command::new("nmcli")
+        .args(["device", "wifi", "rescan"])
+        .env("LC_ALL", "C")
+        .output()
+        .await;
+    if rescan.is_ok() {
+        let fields = "IN-USE,BSSID,SSID,FREQ,SIGNAL";
+        if let Some(text) = output("nmcli", &["-t", "-f", fields, "device", "wifi", "list"]).await {
+            return Ok(parse_nmcli(&text));
+        }
     }
     let interfaces: Vec<String> = std::fs::read_dir("/sys/class/net")
         .map_err(|why| why.to_string())?
@@ -137,6 +144,7 @@ async fn linux() -> Result<Vec<Network>, String> {
 async fn macos() -> Result<Vec<Network>, String> {
     let app = helper_app().map_err(|why| format!("couldn't set up the wifi helper: {why}"))?;
     let list = std::env::temp_dir().join(format!("{}-wifi-{}.txt", brand::BIN, std::process::id()));
+    let _ = fs::remove_file(&list);
     let (app, list_arg) = (app.to_string_lossy(), list.to_string_lossy());
     output("open", &["-W", "-n", "-a", &app, "--args", &list_arg])
         .await
@@ -162,7 +170,7 @@ fn helper_app() -> std::io::Result<PathBuf> {
     let info = info_plist();
     if fs::read(&written).ok().as_deref() == Some(HELPER)
         && program.exists()
-        && fs::read_to_string(&plist).ok() == Some(info.clone())
+        && fs::read_to_string(&plist).ok().as_deref() == Some(info.as_str())
     {
         return Ok(app);
     }
@@ -259,6 +267,7 @@ pub fn parse_helper(text: &str) -> Result<Vec<Network>, String> {
 async fn output(program: &str, args: &[&str]) -> Option<String> {
     let output = tokio::process::Command::new(program)
         .args(args)
+        .env("LC_ALL", "C")
         .output()
         .await
         .ok()?;
@@ -319,7 +328,7 @@ pub fn bond_from_ies(mut ies: &[u8], freq_mhz: u32) -> (u32, u32) {
         match (id, body) {
             (61, [_, info, ..]) => match info & 0b11 {
                 1 => bond = (40, freq_mhz + 10),
-                3 => bond = (40, freq_mhz - 10),
+                3 => bond = (40, freq_mhz.saturating_sub(10)),
                 _ => {}
             },
             // Width 1 is 80 MHz, or 160 when the second segment is the 160's centre (80+80, two
@@ -327,17 +336,21 @@ pub fn bond_from_ies(mut ies: &[u8], freq_mhz: u32) -> (u32, u32) {
             (192, [1, seg0, seg1, ..]) if *seg1 != 0 && seg1.abs_diff(*seg0) == 8 => {
                 bond = (160, channels::frequency(band, *seg1 as u32));
             }
-            (192, [1 | 3, seg0, ..]) => bond = (80, channels::frequency(band, *seg0 as u32)),
-            (192, [2, seg0, ..]) => bond = (160, channels::frequency(band, *seg0 as u32)),
+            (192, [1 | 3, seg0, ..]) if *seg0 != 0 => {
+                bond = (80, channels::frequency(band, *seg0 as u32));
+            }
+            (192, [2, seg0, ..]) if *seg0 != 0 => {
+                bond = (160, channels::frequency(band, *seg0 as u32));
+            }
             // Parameters (3), colour, MCS set (2), optional parts, then the 6 GHz information
             // (primary, control, two segments, rate) when the parameters' bit 17 says so.
             (255, [36, params @ .., _, control, seg0, seg1, _])
                 if params.len() >= 6 && params[2] & 0b10 != 0 =>
             {
-                bond = bonded(control & 0b11, *seg0, *seg1, band);
+                bond = bonded(control & 0b11, *seg0, *seg1, band, freq_mhz);
             }
             (255, [106, params, _, _, _, _, control, seg0, seg1, ..]) if params & 1 != 0 => {
-                bond = bonded(control & 0b111, *seg0, *seg1, band);
+                bond = bonded(control & 0b111, *seg0, *seg1, band, freq_mhz);
             }
             _ => {}
         }
@@ -348,14 +361,18 @@ pub fn bond_from_ies(mut ies: &[u8], freq_mhz: u32) -> (u32, u32) {
 
 /// A width code (0 for 20 MHz, 1 for 40, up to 4 for 320) and the two centre segments the HE and
 /// EHT operation elements carry, as a width and its centre.
-fn bonded(code: u8, seg0: u8, seg1: u8, band: Band) -> (u32, u32) {
+fn bonded(code: u8, seg0: u8, seg1: u8, band: Band, fallback_mhz: u32) -> (u32, u32) {
     let width = 20 << code.min(4);
     let segment = if width >= 160 && seg1 != 0 {
         seg1
     } else {
         seg0
     };
-    (width, channels::frequency(band, segment as u32))
+    let centre = match segment {
+        0 => fallback_mhz,
+        segment => channels::frequency(band, segment as u32),
+    };
+    (width, centre)
 }
 
 fn percent_to_dbm(percent: i32) -> i32 {
@@ -396,7 +413,8 @@ pub fn parse_nmcli(text: &str) -> Vec<Network> {
         let (Some(freq), Ok(signal)) = (
             freq.split_whitespace()
                 .next()
-                .and_then(|mhz| mhz.parse().ok()),
+                .and_then(|mhz| mhz.parse::<u32>().ok())
+                .filter(|&mhz| mhz > 0),
             signal.parse(),
         ) else {
             continue;
@@ -457,7 +475,7 @@ pub fn parse_iw(text: &str) -> Vec<Network> {
                 network.centre_mhz = Some(network.freq_mhz + 10);
             } else if value.contains("below") {
                 network.width_mhz = Some(40);
-                network.centre_mhz = Some(network.freq_mhz - 10);
+                network.centre_mhz = Some(network.freq_mhz.saturating_sub(10));
             }
         } else if let Some(value) = line.strip_prefix("* channel width:") {
             // VHT: 1 is 80 (or 160, which its second segment then says), 2 is 160, 3 is 80+80.
@@ -551,12 +569,18 @@ mod tests {
             (20, 5180),
             "a length running past the end"
         );
+        assert_eq!(
+            bond_from_ies(&[192, 5, 1, 0, 0, 0, 0], 5180),
+            (20, 5180),
+            "zero centre segment is ignored"
+        );
     }
 
     #[test]
     fn reads_nmcli() {
         let text = "*:AA\\:BB\\:CC\\:00\\:00\\:01:Home\\:Net:2437 MHz:70\n \
                     :AA\\:BB\\:CC\\:00\\:00\\:02::5180 MHz:40\n \
+                    :AA\\:BB\\:CC\\:00\\:00\\:04:Broken:0 MHz:50\n \
                     :AA\\:BB\\:CC\\:00\\:00\\:03:Cafe\x1b[2J:2412 MHz:50\n";
         let networks = parse_nmcli(text);
         assert_eq!(networks.len(), 3);

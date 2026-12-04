@@ -48,8 +48,8 @@ pub fn document(survey: &Survey) -> Vec<u8> {
     sheet.masthead("Sonos speakers", &verdict, subtitle, &facts);
     if survey.speakers.is_empty() {
         sheet.note(&format!(
-            "Nothing answered. M{}.",
-            &sonos::HINT.join(" ")[1..]
+            "Nothing answered. {}",
+            sentence(&sonos::HINT.join(" "))
         ));
     } else if !survey.grouped {
         sheet.note("No speaker told its groups, so each stands alone.");

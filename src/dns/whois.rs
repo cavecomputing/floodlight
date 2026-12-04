@@ -2,12 +2,15 @@
 //! IANA says which registry keeps the name, the registry answers, and for a domain its
 //! registrar may know more.
 
+use crate::scan::hosts::printable;
 use std::io::{Read, Write};
-use std::net::{IpAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 const IANA: &str = "whois.iana.org";
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// Cap untrusted port-43 replies so a runaway server can't exhaust memory.
+const MAX_REPLY: u64 = 256 * 1024;
 
 pub struct Whois {
     /// What was asked: the registered domain, or the address.
@@ -118,19 +121,27 @@ pub fn whois(typed: &str) -> Result<Whois, String> {
 
 /// The answer to one whois question.
 fn ask(server: &str, query: &str) -> Result<String, String> {
-    let address = (server, 43)
+    let found: Vec<SocketAddr> = (server, 43)
         .to_socket_addrs()
-        .ok()
-        .and_then(|mut found| found.next())
-        .ok_or(format!("{server} has no address"))?;
+        .map_err(|_| format!("{server} has no address"))?
+        .collect();
+    let address = found
+        .iter()
+        .find(|address| address.is_ipv4())
+        .or(found.first())
+        .ok_or_else(|| format!("{server} has no address"))?;
     let failed = |error: std::io::Error| format!("{server}: {error}");
-    let mut stream = TcpStream::connect_timeout(&address, TIMEOUT).map_err(failed)?;
+    let mut stream = TcpStream::connect_timeout(address, TIMEOUT).map_err(failed)?;
     stream.set_read_timeout(Some(TIMEOUT)).map_err(failed)?;
+    stream.set_write_timeout(Some(TIMEOUT)).map_err(failed)?;
     stream
         .write_all(format!("{query}\r\n").as_bytes())
         .map_err(failed)?;
     let mut answer = Vec::new();
-    stream.read_to_end(&mut answer).map_err(failed)?;
+    stream
+        .take(MAX_REPLY)
+        .read_to_end(&mut answer)
+        .map_err(failed)?;
     Ok(String::from_utf8_lossy(&answer).into_owned())
 }
 
@@ -172,14 +183,18 @@ fn unknown(text: &str) -> bool {
 /// The fields from every answer, the registry's first, and the last answer's own lines.
 fn read(query: String, servers: Vec<String>, answers: &[String]) -> Whois {
     let text = answers.join("\n");
+    let entries: Vec<(String, &str)> = pairs(&text).collect();
     let mut fields: Vec<(&'static str, Vec<String>)> = Vec::new();
     for (field, keys) in FIELDS {
         let mut values: Vec<String> = Vec::new();
-        for (key, value) in pairs(&text) {
+        for (key, value) in &entries {
             if !keys.contains(&key.as_str()) {
                 continue;
             }
-            let value = tidy(field, value);
+            let value = printable(&tidy(field, value));
+            if value.is_empty() {
+                continue;
+            }
             if !values
                 .iter()
                 .any(|known| known.eq_ignore_ascii_case(&value))
@@ -201,6 +216,7 @@ fn read(query: String, servers: Vec<String>, answers: &[String]) -> Whois {
         .lines()
         .take_while(|line| !line.trim_start().starts_with(">>>"))
         .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with(['%', '#']))
+        .map(printable)
         .collect::<Vec<_>>()
         .join("\n");
     Whois {
@@ -309,5 +325,13 @@ mod tests {
     fn knows_a_registry_that_has_no_such_name() {
         assert!(unknown("No match for \"WWW.EXAMPLE.COM\".\r\n"));
         assert!(!unknown(REGISTRY_ANSWER));
+    }
+
+    #[test]
+    fn keeps_escape_codes_out_of_whois() {
+        let raw = "Registrar: Bad\x1b[2JCorp\nLine: ok\x1b[31m!\n";
+        let whois = read("example.com".to_string(), Vec::new(), &[raw.to_string()]);
+        assert_eq!(whois.fields[0].1, ["Bad[2JCorp"]);
+        assert!(!whois.text.contains('\x1b'));
     }
 }

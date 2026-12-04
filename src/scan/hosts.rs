@@ -229,7 +229,7 @@ pub fn normalize_mac(raw: &str) -> Option<String> {
             }
             hex
         }
-        3 => groups.concat(),
+        3 if groups.iter().all(|g| g.len() == 4) => groups.concat(),
         1 => raw.clone(),
         _ => return None,
     };
@@ -329,6 +329,7 @@ mod tests {
         assert_eq!(normalize_mac("ff:ff:ff:ff:ff:ff"), None);
         assert_eq!(normalize_mac("(incomplete)"), None);
         assert_eq!(normalize_mac("2c:a5:9c:0b:3d"), None);
+        assert_eq!(normalize_mac("a:b:ccddeeff11"), None);
     }
 
     #[test]

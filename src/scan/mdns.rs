@@ -1,12 +1,13 @@
 //! A reverse lookup over mDNS: asks the whole subnet who has the address, which is what cameras,
 //! printers, speakers and laptops answer on a LAN where no DNS server knows them.
 
+use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::time::{Instant, timeout_at};
 
-const GROUP: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353);
+pub const GROUP: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353);
 const PTR: u16 = 12;
 
 /// The name the host gives for itself, or None when nothing answers in time.
@@ -16,23 +17,29 @@ pub async fn name(ip: Ipv4Addr, wait: Duration) -> Option<String> {
     let deadline = Instant::now() + wait;
     let mut packet = [0u8; 1500];
     loop {
-        let (len, _) = timeout_at(deadline, socket.recv_from(&mut packet))
-            .await
-            .ok()?
-            .ok()?;
+        let len = match timeout_at(deadline, socket.recv_from(&mut packet)).await {
+            Ok(Ok((len, _))) => len,
+            Ok(Err(error))
+                if matches!(
+                    error.kind(),
+                    ErrorKind::ConnectionReset | ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            _ => return None,
+        };
         if let Some(found) = answer(&packet[..len]) {
             return Some(found);
         }
     }
 }
 
-/// A PTR question for `d.c.b.a.in-addr.arpa`. The top bit of the class asks for the reply to
-/// come back to this socket alone instead of to the whole group.
-pub fn question(ip: Ipv4Addr) -> Vec<u8> {
+/// An mDNS PTR question for `labels`, with the unicast-response bit set so replies come straight
+/// back to this socket instead of to the whole multicast group.
+pub fn ptr_question(labels: &[&str]) -> Vec<u8> {
     let mut packet = vec![0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-    let [a, b, c, d] = ip.octets();
-    let labels = [d.to_string(), c.to_string(), b.to_string(), a.to_string()];
-    for label in labels.iter().map(String::as_str).chain(["in-addr", "arpa"]) {
+    for label in labels {
         packet.push(label.len() as u8);
         packet.extend_from_slice(label.as_bytes());
     }
@@ -41,8 +48,27 @@ pub fn question(ip: Ipv4Addr) -> Vec<u8> {
     packet
 }
 
+/// A PTR question for `d.c.b.a.in-addr.arpa`.
+pub fn question(ip: Ipv4Addr) -> Vec<u8> {
+    let [a, b, c, d] = ip.octets();
+    let octets = [d.to_string(), c.to_string(), b.to_string(), a.to_string()];
+    let labels = [
+        octets[0].as_str(),
+        octets[1].as_str(),
+        octets[2].as_str(),
+        octets[3].as_str(),
+        "in-addr",
+        "arpa",
+    ];
+    ptr_question(&labels)
+}
+
 /// The name in the first PTR answer of a reply.
 pub fn answer(packet: &[u8]) -> Option<String> {
+    // Only DNS responses (QR bit set), never echoed queries.
+    if *packet.get(2)? & 0x80 == 0 {
+        return None;
+    }
     let questions = u16::from_be_bytes([*packet.get(4)?, *packet.get(5)?]) as usize;
     let answers = u16::from_be_bytes([*packet.get(6)?, *packet.get(7)?]) as usize;
     let mut at = 12;

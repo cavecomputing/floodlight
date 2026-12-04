@@ -20,7 +20,9 @@ func finish(_ text: String) -> Never {
 
 /// A field with the tabs and line breaks that would split the line taken out.
 func field(_ text: String) -> String {
-    text.replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\n", with: " ")
+    text.replacingOccurrences(of: "\t", with: " ")
+        .replacingOccurrences(of: "\n", with: " ")
+        .replacingOccurrences(of: "\r", with: " ")
 }
 
 func scan() -> Never {
@@ -43,7 +45,7 @@ func scan() -> Never {
         guard let channel = network.wlanChannel else { continue }
         // The raw values of CWChannelBand and CWChannelWidth, which are stable across SDKs.
         let band = [1: 2, 2: 5, 3: 6][channel.channelBand.rawValue] ?? 0
-        let width = [1: 20, 2: 40, 3: 80, 4: 160][channel.channelWidth.rawValue] ?? 0
+        let width = [1: 20, 2: 40, 3: 80, 4: 160, 5: 320][channel.channelWidth.rawValue] ?? 0
         let bssid = network.bssid?.lowercased() ?? ""
         let joined = !bssid.isEmpty && joinedBSSID != nil
             ? bssid == joinedBSSID

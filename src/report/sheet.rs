@@ -140,26 +140,20 @@ impl Sheet {
         let pdf = &mut self.pdf;
         let title = pdf::fit(Font::SansBold, 20.0, &title, WIDTH);
         pdf.text(LEFT, y + 16.0, Font::SansBold, 20.0, FG, &title);
-        pdf.text(
-            LEFT,
-            y + 32.0,
-            Font::Sans,
-            10.0,
-            MUTED,
-            &capitalized(subtitle),
-        );
+        let subtitle = pdf::fit(Font::Sans, 10.0, &capitalized(subtitle), WIDTH);
+        pdf.text(LEFT, y + 32.0, Font::Sans, 10.0, MUTED, &subtitle);
         let (strip, height) = (y + 44.0, 34.0);
         pdf.clipped((LEFT, strip, WIDTH, height, 3.0), BORDER, |pdf| {
-            pdf.rect(LEFT, strip, WIDTH, height, SURFACE)
+            pdf.rect(LEFT, strip, WIDTH, height, SURFACE);
+            let mut column = LEFT + 11.0;
+            for (label, fact) in facts {
+                let label = capitalized(label);
+                pdf.text(column, strip + 13.0, Font::Sans, 7.5, MUTED, &label);
+                pdf.text(column, strip + 25.0, Font::SansBold, 8.5, FG, fact);
+                let label_width = pdf::width(Font::Sans, 7.5, &label);
+                column += pdf::width(Font::SansBold, 8.5, fact).max(label_width) + 26.0;
+            }
         });
-        let mut column = LEFT + 11.0;
-        for (label, fact) in facts {
-            let label = capitalized(label);
-            pdf.text(column, strip + 13.0, Font::Sans, 7.5, MUTED, &label);
-            pdf.text(column, strip + 25.0, Font::SansBold, 8.5, FG, fact);
-            let label_width = pdf::width(Font::Sans, 7.5, &label);
-            column += pdf::width(Font::SansBold, 8.5, fact).max(label_width) + 26.0;
-        }
         self.y = strip + height + 14.0;
     }
 

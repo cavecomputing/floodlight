@@ -5,6 +5,7 @@ use super::servers::{self, Server};
 use anyhow::Context;
 use hickory_proto::op::{Edns, Message, Query};
 use hickory_proto::rr::{Name, RData, RecordType};
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
@@ -66,6 +67,7 @@ pub fn lookups(
 
 pub fn ask(name: &Name, kind: RecordType, server: &Server, tcp: bool) -> Lookup {
     let mut query = Message::query();
+    query.metadata.id = RandomState::new().build_hasher().finish() as u16;
     query.metadata.recursion_desired = true;
     query.add_query(Query::query(name.clone(), kind));
     // Room for big answers (TXT, DNSKEY) over UDP, the size DNS servers agree on.
@@ -74,19 +76,17 @@ pub fn ask(name: &Name, kind: RecordType, server: &Server, tcp: bool) -> Lookup 
     query.set_edns(edns);
     let started = Instant::now();
     let mut over_tcp = tcp;
-    let mut reply = match query.to_vec() {
-        Ok(bytes) if tcp => over_stream(&bytes, server.address),
-        Ok(bytes) => over_udp(&bytes, server.address, query.metadata.id),
-        Err(error) => Err(error.to_string()),
+    let bytes = query.to_vec().map_err(|error| error.to_string());
+    let mut reply = match &bytes {
+        Ok(bytes) if tcp => over_stream(bytes, server.address),
+        Ok(bytes) => over_udp(bytes, server.address, query.metadata.id),
+        Err(error) => Err(error.clone()),
     };
-    if let Ok(answer) = &reply
+    if let (Ok(bytes), Ok(answer)) = (&bytes, &reply)
         && answer.metadata.truncation
     {
         over_tcp = true;
-        reply = query
-            .to_vec()
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| over_stream(&bytes, server.address));
+        reply = over_stream(bytes, server.address);
     }
     Lookup {
         name: name.clone(),
@@ -105,17 +105,21 @@ fn over_udp(query: &[u8], server: SocketAddr, id: u16) -> Result<Message, String
     };
     let socket = UdpSocket::bind(local).map_err(words)?;
     socket.connect(server).map_err(words)?;
-    socket.set_read_timeout(Some(TIMEOUT)).map_err(words)?;
     let mut buffer = [0; 4096];
     for _ in 0..2 {
         socket.send(query).map_err(words)?;
-        // Skip anything that isn't the answer to this question, until the timeout.
-        loop {
+        let sent = Instant::now();
+        // Skip anything that isn't the answer to this question, until this try's timeout runs out.
+        while let Some(left) = TIMEOUT.checked_sub(sent.elapsed()) {
+            socket
+                .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+                .map_err(words)?;
             match socket.recv(&mut buffer) {
                 Ok(size) => match Message::from_vec(&buffer[..size]) {
                     Ok(answer) if answer.metadata.id == id => return Ok(answer),
                     _ => continue,
                 },
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
                 Err(error)
                     if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
                 {
@@ -132,6 +136,7 @@ fn over_udp(query: &[u8], server: SocketAddr, id: u16) -> Result<Message, String
 fn over_stream(query: &[u8], server: SocketAddr) -> Result<Message, String> {
     let mut stream = TcpStream::connect_timeout(&server, TIMEOUT).map_err(words)?;
     stream.set_read_timeout(Some(TIMEOUT)).map_err(words)?;
+    stream.set_write_timeout(Some(TIMEOUT)).map_err(words)?;
     let length = (query.len() as u16).to_be_bytes();
     stream
         .write_all(&[&length, query].concat())

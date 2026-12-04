@@ -148,6 +148,9 @@ pub(super) fn shared_chart(
     series: &[(Vec<Option<f32>>, pdf::Rgb)],
     unit: &str,
 ) {
+    if times.is_empty() {
+        return;
+    }
     // Several lines get twice the height, so lines close together still come apart.
     let height = CHART_HEIGHT * if series.len() > 1 { 2.0 } else { 1.0 };
     sheet.heading(title, height);

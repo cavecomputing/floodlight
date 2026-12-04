@@ -97,12 +97,17 @@ pub fn span(freq_mhz: u32, width_mhz: Option<u32>, centre_mhz: Option<u32>) -> (
     // The extra 2 MHz of the 22 MHz mask.
     let skirt = if band == Band::Ghz2 { 1 } else { 0 };
     if let Some(centre) = centre_mhz {
-        return (centre - width / 2 - skirt, centre + width / 2 + skirt);
+        return (
+            centre.saturating_sub(width / 2 + skirt),
+            centre + width / 2 + skirt,
+        );
     }
     match band {
-        Band::Ghz2 if width >= 40 && channel(freq_mhz) <= 7 => (freq_mhz - 11, freq_mhz + 31),
-        Band::Ghz2 if width >= 40 => (freq_mhz - 31, freq_mhz + 11),
-        Band::Ghz2 => (freq_mhz - 11, freq_mhz + 11),
+        Band::Ghz2 if width >= 40 && channel(freq_mhz) <= 7 => {
+            (freq_mhz.saturating_sub(11), freq_mhz + 31)
+        }
+        Band::Ghz2 if width >= 40 => (freq_mhz.saturating_sub(31), freq_mhz + 11),
+        Band::Ghz2 => (freq_mhz.saturating_sub(11), freq_mhz + 11),
         band => {
             // The 5 GHz blocks restart at channel 149, which isn't on the grid of the ones below.
             let start = match band {
@@ -237,5 +242,11 @@ mod tests {
         assert_eq!(strip(2437, None, None), "···──●──·····");
         assert_eq!(strip(2412, None, None), "●──··········");
         assert_eq!(strip(5220, Some(80), None), "──●─························");
+    }
+
+    #[test]
+    fn zero_frequency_does_not_underflow() {
+        assert_eq!(span(0, None, None), (0, 11));
+        assert_eq!(span(0, Some(40), Some(0)), (0, 21));
     }
 }

@@ -30,9 +30,14 @@ pub fn write(
 pub fn document(lookups: &[Lookup], whois: Option<&Result<Whois, String>>) -> Vec<u8> {
     let (date, time) = sheet::now();
     let mut sheet = Sheet::new(&date, &time);
-    let first = &lookups[0];
-    let name = first.name.to_string();
-    let name = name.trim_end_matches('.');
+    let Some(first) = lookups.first() else {
+        return sheet.finish();
+    };
+    let raw_name = first.name.to_string();
+    let name = match raw_name.trim_end_matches('.') {
+        "" => ".",
+        trimmed => trimmed,
+    };
     let mut kinds: Vec<String> = lookups
         .iter()
         .map(|lookup| lookup.kind.to_string())

@@ -181,10 +181,11 @@ impl Pdf {
 
     /// A filled bar with round ends.
     pub fn bar(&mut self, x: f32, y: f32, w: f32, h: f32, fill: Rgb) {
+        let radius = (w / 2.0).min(h / 2.0);
         let ops = format!(
             "{} {} f",
             colour(fill, "rg"),
-            rounded_path(x, y, w, h, h / 2.0)
+            rounded_path(x, y, w, h, radius)
         );
         let page = self.last();
         self.put(page, &ops);

@@ -80,7 +80,7 @@ async fn run(net: Ipv4Net, tx: UnboundedSender<Event>) {
     let started = Instant::now();
     let probes_done = Arc::new(AtomicBool::new(false));
     let answered = Arc::new(Mutex::new(HashSet::new()));
-    tokio::spawn(probe_all(
+    let probe_task = tokio::spawn(probe_all(
         net,
         tx.clone(),
         probes_done.clone(),
@@ -89,11 +89,13 @@ async fn run(net: Ipv4Net, tx: UnboundedSender<Event>) {
     let vendors = Vendors::load();
 
     let mut known: HashMap<Ipv4Addr, String> = HashMap::new();
+    let mut named: HashSet<Ipv4Addr> = HashSet::new();
     let mut names = JoinSet::new();
     let mut checks_end = None;
     loop {
         sleep(ARP_EVERY).await;
         if tx.is_closed() {
+            probe_task.abort();
             return;
         }
         let finishing = probes_done.load(Ordering::Relaxed);
@@ -103,6 +105,13 @@ async fn run(net: Ipv4Net, tx: UnboundedSender<Event>) {
             checks_end = Some(Instant::now() + CHECK_WAIT);
         }
         let mut unchecked = false;
+        let pinged_ips: HashSet<Ipv4Addr> = answered.lock().expect("no lock holder panics").clone();
+        // Name hosts that answered pings even without an ARP entry (this machine or routed subnets).
+        for &ip in &pinged_ips {
+            if named.insert(ip) {
+                names.spawn(name(ip, tx.clone()));
+            }
+        }
         for (ip, neighbour) in arp::read().await {
             let mac = neighbour.mac;
             if !net.contains(&ip) || known.get(&ip) == Some(&mac) {
@@ -111,11 +120,7 @@ async fn run(net: Ipv4Net, tx: UnboundedSender<Event>) {
             // An entry the OS hasn't heard from lately may be a host that left. It counts once
             // the host answers its ping or the OS's own check (set off by the poke) finds it;
             // a failed check takes the MAC out of the table.
-            let pinged = answered
-                .lock()
-                .expect("no lock holder panics")
-                .contains(&ip);
-            if !neighbour.fresh && !pinged {
+            if !neighbour.fresh && !pinged_ips.contains(&ip) {
                 unchecked = true;
                 continue;
             }
@@ -125,7 +130,8 @@ async fn run(net: Ipv4Net, tx: UnboundedSender<Event>) {
                 mac: mac.clone(),
                 vendor,
             });
-            if known.insert(ip, mac).is_none() {
+            known.insert(ip, mac);
+            if named.insert(ip) {
                 names.spawn(name(ip, tx.clone()));
             }
         }
@@ -135,7 +141,8 @@ async fn run(net: Ipv4Net, tx: UnboundedSender<Event>) {
     }
     // The hosts found last are still being asked their names; the sweep isn't done, and the
     // printed outputs can't stop reading, until they have answered or given up.
-    while names.join_next().await.is_some() {}
+    while !tx.is_closed() && names.join_next().await.is_some() {}
+    probe_task.abort();
     let _ = tx.send(Event::Done {
         took: started.elapsed(),
     });
@@ -152,14 +159,18 @@ async fn probe_all(
     let slots = Arc::new(Semaphore::new(AT_ONCE));
     let mut probes = JoinSet::new();
     for ip in net.hosts() {
-        let slots = slots.clone();
+        if tx.is_closed() {
+            break;
+        }
+        let slot = slots
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("the semaphore is never closed");
         let tx = tx.clone();
         let answered = answered.clone();
         probes.spawn(async move {
-            let _slot = slots
-                .acquire_owned()
-                .await
-                .expect("the semaphore is never closed");
+            let _slot = slot;
             if tx.is_closed() {
                 return;
             }
@@ -170,7 +181,7 @@ async fn probe_all(
             let _ = tx.send(Event::Probed { ip, latency_ms });
         });
     }
-    while probes.join_next().await.is_some() {}
+    while !tx.is_closed() && probes.join_next().await.is_some() {}
     done.store(true, Ordering::Relaxed);
 }
 

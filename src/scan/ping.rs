@@ -30,6 +30,7 @@ pub async fn probe(ip: Ipv4Addr, wait: Duration) -> Option<f32> {
         ping.args(["-c", "1", "-W", &seconds]);
     }
     ping.arg(ip.to_string())
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);

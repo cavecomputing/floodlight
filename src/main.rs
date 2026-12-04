@@ -202,10 +202,10 @@ enum Mode {
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    let runtime = tokio::runtime::Runtime::new()?;
     match args.mode {
         Mode::Sweep { subnet, filter } => {
             let subnet = scan::subnet::choose(subnet.as_deref())?;
+            let runtime = tokio::runtime::Runtime::new()?;
             let filter = filter.join(", ");
             if let Some(path) = &args.report {
                 return report::sweep::write(&runtime, subnet, &filter, path);
@@ -216,6 +216,10 @@ fn main() -> anyhow::Result<()> {
             ui::app::run(&runtime, subnet, filter)
         }
         Mode::Wireless { scan_for } => {
+            if !(1..=60).contains(&scan_for) {
+                bail!("--scan-for is 1 to 60 seconds");
+            }
+            let runtime = tokio::runtime::Runtime::new()?;
             if let Some(path) = &args.report {
                 return report::wireless::write(&runtime, path, scan_for);
             }
@@ -307,6 +311,9 @@ fn main() -> anyhow::Result<()> {
             if !(0.1..=3600.0).contains(&time) || !(0.1..=3600.0).contains(&interval) {
                 bail!("--time and --interval are 0.1 to 3600 seconds");
             }
+            if !bitrate.is_finite() || bitrate < 0.0 {
+                bail!("--bitrate is 0 or more");
+            }
             let host = connect.unwrap_or_default();
             let settings = lanspeed::runs::Settings {
                 server: lanspeed::runs::resolve(&host, port)?,
@@ -379,6 +386,7 @@ fn main() -> anyhow::Result<()> {
             if !(1..=60).contains(&time) {
                 bail!("--time is 1 to 60 seconds");
             }
+            let runtime = tokio::runtime::Runtime::new()?;
             let survey = dhcp::survey(&runtime, Duration::from_secs(time))?;
             if let Some(path) = &args.report {
                 return report::dhcp::write(path, &survey);
@@ -391,11 +399,14 @@ fn main() -> anyhow::Result<()> {
                 bail!("--time is 1 to 30 seconds");
             }
             let listen = Duration::from_secs(time);
-            let net = match sweep {
-                true => Some(scan::subnet::choose(None)?.net),
+            let runtime = match sweep {
+                true => Some((
+                    tokio::runtime::Runtime::new()?,
+                    scan::subnet::choose(None)?.net,
+                )),
                 false => None,
             };
-            let sweep = net.map(|net| (&runtime, net));
+            let sweep = runtime.as_ref().map(|(runtime, net)| (runtime, *net));
             if watch {
                 return ui::sonos::watch(listen, sweep, args.plain);
             }

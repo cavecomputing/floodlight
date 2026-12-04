@@ -160,7 +160,8 @@ fn chart(sheet: &mut Sheet, band: Band, networks: &[&Network], quietest: u32) {
     let marker = at(channels::frequency(band, quietest));
     pdf.line((marker, lanes_top - 4.0), (marker, lanes_bottom), 1.2, FG);
     let label = format!("quietest · {quietest}");
-    let left = marker - pdf::width(Font::MonoBold, 6.5, &label) / 2.0;
+    let width = pdf::width(Font::MonoBold, 6.5, &label);
+    let left = (marker - width / 2.0).clamp(axis_left, (axis_right - width).max(axis_left));
     pdf.text(left, y + 14.0, Font::MonoBold, 6.5, FG, &label);
 
     for (i, network) in shown.iter().enumerate() {

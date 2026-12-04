@@ -4,10 +4,12 @@
 
 use super::echo::Pinger;
 use super::pings::{Ping, Pings, TIMEOUT};
+use crate::scan::hosts::printable;
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// How far out the trace looks for the host, as the OS's own traceroute does.
@@ -123,12 +125,14 @@ pub fn start(ip: Ipv4Addr, count: u32, wait: Duration) -> Result<Receiver<Event>
     let last = if count == 0 { u32::MAX } else { count };
     // The lowest TTL the host itself has answered at so far.
     let host_at = Arc::new(AtomicU8::new(u8::MAX));
+    // Routers already queued for reverse DNS, shared across hops so the destination isn't looked up
+    // once per TTL past it.
+    let heard = Arc::new(Mutex::new(HashSet::new()));
     for ttl in 1..=MAX_HOPS {
         let mut pinger = Pinger::new()?;
         pinger.set_ttl(ttl)?;
-        let (tx, host_at) = (tx.clone(), host_at.clone());
+        let (tx, host_at, heard) = (tx.clone(), host_at.clone(), heard.clone());
         std::thread::spawn(move || {
-            let mut heard = Vec::new();
             for seq in 1..=last {
                 if seq > 1 {
                     std::thread::sleep(wait);
@@ -142,18 +146,18 @@ pub fn start(ip: Ipv4Addr, count: u32, wait: Duration) -> Result<Receiver<Event>
                 if from == Some(ip) {
                     host_at.fetch_min(ttl, Ordering::Relaxed);
                 }
-                // A router new to this hop is looked up on a thread of its own, since a name
-                // server can take seconds to answer.
+                // A router heard for the first time is looked up on a thread of its own, since a
+                // name server can take seconds to answer.
                 if let Some(router) = from
-                    && !heard.contains(&router)
+                    && heard.lock().expect("no lock holder panics").insert(router)
                 {
-                    heard.push(router);
                     let tx = tx.clone();
                     std::thread::spawn(move || {
-                        if let Ok(name) = dns_lookup::lookup_addr(&IpAddr::V4(router))
-                            && name != router.to_string()
-                        {
-                            let _ = tx.send(Event::Name(router, name));
+                        if let Ok(raw) = dns_lookup::lookup_addr(&IpAddr::V4(router)) {
+                            let name = printable(raw.trim_end_matches('.'));
+                            if !name.is_empty() && name != router.to_string() {
+                                let _ = tx.send(Event::Name(router, name));
+                            }
                         }
                     });
                 }

@@ -33,6 +33,7 @@ async fn table_text() -> String {
     for (program, args) in commands {
         if let Ok(output) = tokio::process::Command::new(program)
             .args(*args)
+            .env("LC_ALL", "C")
             .output()
             .await
             && output.status.success()

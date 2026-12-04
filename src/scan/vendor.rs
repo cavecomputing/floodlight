@@ -46,7 +46,9 @@ pub fn parse(csv: &str) -> HashMap<u32, String> {
 /// The first three bytes of `aa:bb:cc:dd:ee:ff` as a number.
 fn prefix(mac: &str) -> Option<u32> {
     let hex: String = mac.chars().filter(|c| *c != ':').take(6).collect();
-    u32::from_str_radix(&hex, 16).ok()
+    (hex.len() == 6)
+        .then(|| u32::from_str_radix(&hex, 16).ok())
+        .flatten()
 }
 
 /// The "locally administered" bit (second-lowest of the first byte): set on the private Wi-Fi
@@ -120,7 +122,7 @@ mod tests {
     #[test]
     fn reads_the_registry_lines() {
         let csv = "prefix,name\n\
-                   001a5,Nextcomm\n\
+                   001a50,Nextcomm\n\
                    2c1b3a,\"Hui Zhou Gaoshengda Technology Co.,LTD\"\n\
                    388a21,\"UAB \"\"Teltonika Telematics\"\"\"\n\
                    b8fbb3,TP-Link Systems Inc.\n";
@@ -140,6 +142,7 @@ mod tests {
         );
         assert_eq!(makers.lookup("00:11:22:01:02:03"), Vendor::Unknown);
         assert_eq!(makers.lookup("e6:0a:2b:3c:4d:5e"), Vendor::Randomized);
+        assert_eq!(makers.lookup("b8:fb"), Vendor::Unknown);
     }
 
     #[test]

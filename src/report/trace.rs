@@ -73,6 +73,10 @@ pub fn document(trace: &Trace, target: &Target, wait: Duration) -> Vec<u8> {
         })
         .collect();
     sheet.heading("Hops", 36.0);
+    if path.is_empty() {
+        sheet.note("Nothing answered.");
+        return sheet.finish();
+    }
     sheet.table(&COLUMNS, &rows);
 
     let numbers: Vec<String> = (1..=path.len()).map(|hop| hop.to_string()).collect();
@@ -135,5 +139,12 @@ mod tests {
         assert!(file.contains("(router.example)"));
         assert!(file.contains("(Share lost at each hop)"));
         assert!(file.contains("(Page 1 of"));
+
+        // An unreachable host leaves an empty path and must still produce a valid PDF.
+        let empty = Trace::new(target.ip);
+        let file = document(&empty, &target, Duration::ZERO);
+        let file = String::from_utf8_lossy(&file);
+        assert!(file.starts_with("%PDF"));
+        assert!(file.contains("(Nothing answered.)"));
     }
 }

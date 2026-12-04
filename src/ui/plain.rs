@@ -168,8 +168,10 @@ pub fn lanspeed(settings: Settings, count: u32, wait: Duration) -> anyhow::Resul
         LanEvent::Failed(why) => println!("# failed: {why}"),
         _ => {}
     });
-    if runs.runs.len() > 1 {
-        println!("# {}", lanspeed_medians(&runs).unwrap_or_default());
+    if runs.runs.len() > 1
+        && let Some(medians) = lanspeed_medians(&runs)
+    {
+        println!("# {medians}");
     }
     Ok(())
 }

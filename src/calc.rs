@@ -44,10 +44,6 @@ impl Subnet {
             128 => u128::MAX,
             bits => (1 << bits) - 1,
         };
-        let all = match self.address {
-            IpAddr::V4(_) => u128::from(u32::MAX),
-            IpAddr::V6(_) => u128::MAX,
-        };
         let network = number(self.address) & !hosts;
         let last = network | hosts;
         let ip = |value: u128| match self.address {
@@ -81,7 +77,7 @@ impl Subnet {
                 ("first", ip(first).to_string()),
                 ("last", ip(usable_last).to_string()),
                 ("hosts", count(host_bits, spare)),
-                ("netmask", ip(all & !hosts).to_string()),
+                ("netmask", ip(!hosts).to_string()),
                 ("wildcard", ip(hosts).to_string()),
             ]);
         }
@@ -119,13 +115,17 @@ fn count(host_bits: u32, spare: u128) -> String {
 /// What sort of address it is: whether it reaches the internet, and if not, why not.
 fn kind(address: IpAddr) -> &'static str {
     match address {
+        IpAddr::V4(v4) if v4.is_unspecified() => "unspecified",
+        IpAddr::V4(v4) if v4.is_broadcast() => "broadcast",
         IpAddr::V4(v4) if v4.is_loopback() => "loopback",
         IpAddr::V4(v4) if v4.is_private() => "private (rfc 1918)",
         IpAddr::V4(v4) if v4.is_link_local() => "link-local",
+        IpAddr::V4(v4) if v4.is_documentation() => "documentation",
         IpAddr::V4(v4) if v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64 => {
             "shared (carrier-grade nat)"
         }
         IpAddr::V4(v4) if v4.is_multicast() => "multicast",
+        IpAddr::V6(v6) if v6.is_unspecified() => "unspecified",
         IpAddr::V6(v6) if v6.is_loopback() => "loopback",
         IpAddr::V6(v6) if v6.is_unicast_link_local() => "link-local",
         IpAddr::V6(v6) if v6.is_unique_local() => "unique local",
@@ -209,5 +209,9 @@ mod tests {
         assert_eq!(value("100.64.0.1/10", "kind"), "shared (carrier-grade nat)");
         assert_eq!(value("1.1.1.1/32", "kind"), "public");
         assert_eq!(value("127.0.0.1/8", "kind"), "loopback");
+        assert_eq!(value("0.0.0.0/0", "kind"), "unspecified");
+        assert_eq!(value("255.255.255.255/32", "kind"), "broadcast");
+        assert_eq!(value("192.0.2.1/24", "kind"), "documentation");
+        assert_eq!(value("::/0", "kind"), "unspecified");
     }
 }

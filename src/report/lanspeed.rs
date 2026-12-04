@@ -56,8 +56,13 @@ pub fn document(runs: &Runs, settings: &Settings, wait: Duration) -> Vec<u8> {
         (None, Some(_)) => format!("{} down", plain::mbps(down)),
         (None, None) => "nothing measured".to_string(),
     };
+    let way = match settings.directions.as_slice() {
+        [Direction::Upload] => "upload",
+        [Direction::Download] => "download",
+        _ => "each way",
+    };
     let subtitle = format!(
-        "to {} · {} · {} stream{} · {} s each way",
+        "to {} · {} · {} stream{} · {} s {way}",
         settings.host,
         settings.protocol.name(),
         settings.streams,
@@ -102,6 +107,9 @@ pub fn document(runs: &Runs, settings: &Settings, wait: Duration) -> Vec<u8> {
                     .filter(|(way, _)| way == direction)
                     .map(|(_, report)| report)
                     .collect();
+                if intervals.is_empty() {
+                    continue;
+                }
                 let ends: Vec<String> = intervals
                     .iter()
                     .map(|report| format!("{:.0} s", report.to))
