@@ -22,7 +22,13 @@ const HINTS: [&str; 2] = ["^r start over", "^c quit"];
 /// With several hosts, the arrows pick the one on the graph.
 const HINTS_SEVERAL: [&str; 3] = ["↑↓ pick a host", "^r start over", "^c quit"];
 
-pub fn run(targets: &[Target], count: u32, wait: Duration) -> anyhow::Result<()> {
+/// `note`, when there is one, follows the headline (the gateway left out, say).
+pub fn run(
+    targets: &[Target],
+    count: u32,
+    wait: Duration,
+    note: Option<&str>,
+) -> anyhow::Result<()> {
     let ips: Vec<Ipv4Addr> = targets.iter().map(|target| target.ip).collect();
     // Opened before the screen, so a machine that won't let us ping says so in plain text.
     let events = pings::start(&ips, count, wait).map_err(anyhow::Error::msg)?;
@@ -30,7 +36,10 @@ pub fn run(targets: &[Target], count: u32, wait: Duration) -> anyhow::Result<()>
         events,
         pings: targets.iter().map(|_| Pings::default()).collect(),
         done: false,
-        headline: plain::ping_headline(targets, count, wait),
+        headline: match note {
+            Some(note) => format!("{} · {note}", plain::ping_headline(targets, count, wait)),
+            None => plain::ping_headline(targets, count, wait),
+        },
         targets: targets.to_vec(),
         selected: 0,
         count,

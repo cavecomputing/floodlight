@@ -75,7 +75,8 @@ enum Mode {
     },
     /// Ping up to five hosts over and over: round trips and loss.
     Ping {
-        /// Up to five names or IPv4 addresses. The gateway by default.
+        /// Up to five names or IPv4 addresses. The gateway, Cloudflare (1.1.1.1) and Google
+        /// (8.8.8.8) by default.
         #[arg(value_name = "HOST", num_args = 0..=5)]
         hosts: Vec<String>,
         /// How many pings. 0 (the default) until you quit.
@@ -246,13 +247,23 @@ fn main() -> anyhow::Result<()> {
             ui::speedtest::run(count, wait)
         }
         Mode::Ping { hosts, count, wait } => {
-            let targets = match hosts.as_slice() {
-                [] => vec![ping::target::choose(None)?],
-                hosts => hosts
-                    .iter()
-                    .map(|host| ping::target::choose(Some(host)))
-                    .collect::<anyhow::Result<_>>()?,
+            let (targets, gateway_found) = match hosts.as_slice() {
+                [] => ping::target::defaults(),
+                hosts => (
+                    hosts
+                        .iter()
+                        .map(|host| ping::target::choose(host))
+                        .collect::<anyhow::Result<_>>()?,
+                    true,
+                ),
             };
+            // The screen shows it in its headline; printed, it goes to stderr ahead of the pings.
+            let note = (!gateway_found).then_some(ping::target::NO_GATEWAY);
+            if let Some(note) = note
+                && (args.plain || args.report.is_some())
+            {
+                eprintln!("# {note}");
+            }
             let wait = Duration::from_millis(wait);
             if let Some(path) = &args.report {
                 let count = count.unwrap_or(10);
@@ -265,10 +276,10 @@ fn main() -> anyhow::Result<()> {
             if args.plain {
                 return ui::plain::ping(&targets, count, wait);
             }
-            ui::ping::run(&targets, count, wait)
+            ui::ping::run(&targets, count, wait, note)
         }
         Mode::Trace { host, count, wait } => {
-            let target = ping::target::choose(Some(&host))?;
+            let target = ping::target::choose(&host)?;
             let wait = Duration::from_millis(wait);
             if args.report.is_some() || args.plain {
                 let count = count.unwrap_or(10);

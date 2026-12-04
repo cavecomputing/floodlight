@@ -116,18 +116,21 @@ Its scale climbs from 0 in steps of 10 ms (20, 50 or more when a spike leaves to
 tens), and the pings are numbered along the bottom. With `--count`, the graph is laid out for
 every ping from the start, spread across the width, and fills in from left to right; without
 one, the latest pings scroll through. With no host it pings this machine's
-gateway (its router).
+gateway (its router), Cloudflare (1.1.1.1) and Google (8.8.8.8), so a slow link shows whether
+the trouble is at home or beyond it. When the gateway can't be found it is left out, and the
+headline says so.
 
 ```
-  # ping 2 hosts · until stopped · 500 ms apart
+  # ping 3 hosts · until stopped · 500 ms apart
 
   # host                     avg         min         max         jitter      sent    lost
     ● gateway (192.168.1.1)  1.12 ms     0.61 ms     4.80 ms     0.35 ms     42      1 · 2.4%
-    ● 1.1.1.1                11.02 ms    9.80 ms     14.10 ms    0.90 ms     42      0 · 0.0%
+    ● cloudflare (1.1.1.1)   11.02 ms    9.80 ms     14.10 ms    0.90 ms     42      0 · 0.0%
+    ● google (8.8.8.8)       12.40 ms    10.90 ms    16.30 ms    1.10 ms     42      0 · 0.0%
 ```
 
 ```bash
-floodlight ping                         # the gateway, until you quit; ^r starts over
+floodlight ping                         # the gateway, 1.1.1.1 and 8.8.8.8, until you quit; ^r starts over
 floodlight ping 1.1.1.1                 # a host by address or by name
 floodlight ping 192.168.1.1 1.1.1.1     # up to five hosts at once, a colour each
 floodlight ping 1.1.1.1 --count 100     # a hundred pings, then stop (0 means until you quit)

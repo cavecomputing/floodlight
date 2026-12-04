@@ -7,7 +7,7 @@ sweeps a subnet and shows every address that answered with its MAC, maker and na
 that filters the rows as you type, so a camera or switch you just plugged in is found by the MAC
 on its label (or the other way round). `wireless` lists the WiFi networks in earshot and how
 their channels overlap. `speed` measures the internet connection's download, upload, latency
-and jitter against Cloudflare. `ping` pings up to five hosts (the gateway by default) over and over,
+and jitter against Cloudflare. `ping` pings up to five hosts (the gateway, 1.1.1.1 and 8.8.8.8 by default) over and over,
 graphing every round trip and counting the ones lost. `trace` traces the route to a host hop by
 hop, round after round, each hop's round trips and losses, so where loss starts shows. `dns`
 looks a name up like dig, from the
@@ -141,7 +141,7 @@ cargo run -- wireless                  # the WiFi networks heard here and how th
 cargo run -- wireless --plain          # the same as a table on stdout
 cargo run -- speed                     # download, upload, latency and jitter against Cloudflare
 cargo run -- speed --count 3 --wait 10 --plain        # three runs, 10 s apart, printed
-cargo run -- ping                      # ping the gateway until you quit (--count 0, the default)
+cargo run -- ping                      # ping the gateway, 1.1.1.1 and 8.8.8.8 until you quit (--count 0)
 cargo run -- ping 1.1.1.1 --count 20 --wait 250 --plain    # twenty pings, 250 ms apart, printed
 cargo run -- trace 1.1.1.1 --count 10 --plain                # ten rounds to every hop, then the hops
 cargo run -- dns example.com --type a,mx --server 1.1.1.1    # records, timed, authoritative or not
@@ -249,8 +249,9 @@ cookies kept, no gzip. Cloudflare publishes no limits or terms for this; they ha
 without notice (the server-timing format, the referer), so check its own engine when it breaks.
 `--count N` runs it N times, `--wait SECONDS` apart (5 by default); Ctrl+R runs the same again once it is done.
 
-`ping [HOST]...`: pings up to five hosts (names or IPv4 addresses; the gateway from the OS's
-route table when none is given), each on a thread of its own with its own socket, all sending
+`ping [HOST]...`: pings up to five hosts (names or IPv4 addresses; when none is given, the
+gateway from the OS's route table, then Cloudflare's 1.1.1.1 and Google's 8.8.8.8, the gateway
+left out with a note in the headline, or on stderr when printed, when the table names none), each on a thread of its own with its own socket, all sending
 their `Ping`s (tagged with the host's index) into one channel, one echo at a time: up to 2 s for the reply, then `--wait`
 **milliseconds** (500 by default; the same flag is seconds for `speed`) before the next.
 `--count N` stops after N; 0, the default, pings until you quit, and `--report` (which needs an
@@ -421,7 +422,7 @@ src/
     runs.rs              the runs: the sizes, the Event enum the screen hears, latency, jitter and
                          the 90th percentile speeds
   ping/                  pinging up to five hosts, and tracing the route to one, no UI
-    target.rs            what to ping: the name or address typed, or the gateway from the route table
+    target.rs            what to ping: the names or addresses typed, or the gateway, 1.1.1.1 and 8.8.8.8
     echo.rs              one ICMP echo, timed, with a TTL when asked: the ping socket on Linux and
                          macOS (Linux's error queue for a router's answer), IcmpSendEcho on Windows
     pings.rs             the pings, a thread a host, --count and --wait, the totals (lost, min,

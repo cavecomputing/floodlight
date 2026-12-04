@@ -1,4 +1,5 @@
-//! What to ping: the name or address typed, or this machine's gateway when nothing was.
+//! What to ping: the names or addresses typed, or this machine's gateway, Cloudflare and Google
+//! when nothing was.
 
 use anyhow::{Context, bail};
 use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
@@ -20,15 +21,31 @@ impl Target {
     }
 }
 
-pub fn choose(typed: Option<&str>) -> anyhow::Result<Target> {
-    let Some(text) = typed else {
-        let ip =
-            gateway().context("no gateway was found; give the host to ping, like ping 1.1.1.1")?;
-        return Ok(Target {
-            ip,
-            name: Some("gateway".to_string()),
-        });
-    };
+/// Pinged after the gateway when no host is typed: Cloudflare's and Google's public resolvers.
+const PUBLIC: [(&str, Ipv4Addr); 2] = [
+    ("cloudflare", Ipv4Addr::new(1, 1, 1, 1)),
+    ("google", Ipv4Addr::new(8, 8, 8, 8)),
+];
+
+/// Said when the gateway couldn't be found and is left out of the defaults.
+pub const NO_GATEWAY: &str = "no gateway was found, so it is left out";
+
+/// The gateway, Cloudflare and Google, for a ping with no host typed. The gateway is left out
+/// when the route table names none, and `false` says so.
+pub fn defaults() -> (Vec<Target>, bool) {
+    let gateway = gateway().map(|ip| Target {
+        ip,
+        name: Some("gateway".to_string()),
+    });
+    let found = gateway.is_some();
+    let public = PUBLIC.iter().map(|(name, ip)| Target {
+        ip: *ip,
+        name: Some(name.to_string()),
+    });
+    (gateway.into_iter().chain(public).collect(), found)
+}
+
+pub fn choose(text: &str) -> anyhow::Result<Target> {
     if let Ok(ip) = text.parse() {
         return Ok(Target { ip, name: None });
     }
@@ -144,8 +161,17 @@ mod tests {
 
     #[test]
     fn takes_an_address_as_it_is() {
-        let target = choose(Some("192.168.1.20")).unwrap();
+        let target = choose("192.168.1.20").unwrap();
         assert_eq!(target.ip, Ipv4Addr::new(192, 168, 1, 20));
         assert_eq!(target.label(), "192.168.1.20");
+    }
+
+    #[test]
+    fn defaults_end_with_cloudflare_and_google() {
+        let (targets, found) = defaults();
+        let labels: Vec<String> = targets.iter().map(Target::label).collect();
+        let public = &labels[labels.len() - 2..];
+        assert_eq!(public, ["cloudflare (1.1.1.1)", "google (8.8.8.8)"]);
+        assert_eq!(labels.len(), if found { 3 } else { 2 });
     }
 }
